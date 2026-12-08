@@ -15,10 +15,33 @@ const habitSchema = z.object({
 
 const characterSchema = z.object({
   name: z.string().min(1).max(20),
-  shape: z.enum(['round_lantern', 'tall_lantern', 'star_lantern', 'surabaya_shark_buddy']),
+  shape: z.enum(['round_lantern', 'tall_lantern', 'star_lantern', 'surabaya_shark_buddy', 'cloud_buddy']),
   color: z.string().regex(/^#[0-9A-Fa-f]{6}$/),
-  accessories: z.array(z.string()).max(5).optional(),
+  accessories: z.array(z.string().max(40)).max(4).optional(),
 });
+
+/** Katalog aksesori (sama dengan ACCESSORIES di app). Satu per slot, terbuka sesuai streak. */
+const ACCESSORY_CATALOG: Record<string, { slot: string; minStreak: number }> = {
+  bow_ribbon: { slot: 'head', minStreak: 0 },
+  leaf_sprout: { slot: 'head', minStreak: 0 },
+  hat_beret: { slot: 'head', minStreak: 7 },
+  glasses_round: { slot: 'face', minStreak: 5 },
+  scarf_pastel: { slot: 'neck', minStreak: 3 },
+  aura_firefly: { slot: 'aura', minStreak: 14 },
+};
+
+/** Validasi di server: klien bisa memanggil API langsung, jadi kunci streak tidak boleh hanya di UI. */
+export function checkAccessories(ids: string[], streak: number): string | null {
+  const slots = new Set<string>();
+  for (const id of ids) {
+    const item = ACCESSORY_CATALOG[id];
+    if (!item) return `Aksesori tidak dikenal: ${id}`;
+    if (streak < item.minStreak) return `Aksesori terbuka setelah streak ${item.minStreak} hari.`;
+    if (slots.has(item.slot)) return 'Hanya satu aksesori per bagian.';
+    slots.add(item.slot);
+  }
+  return null;
+}
 
 const ACTION_POINTS: Record<string, number> = {
   cek_rute: 10,
@@ -39,10 +62,13 @@ gamificationRoutes.post('/gamification/habit', requireAuth, zValidator('json', h
   const userId = c.get('userId');
   const body = c.req.valid('json');
   const today = new Date().toISOString().slice(0, 10);
-  const earned = ACTION_POINTS[body.action] ?? 10;
+  const base = ACTION_POINTS[body.action] ?? 10;
 
   if (!isSupabaseConfigured()) {
     const prof = memoryStore.getOrCreateProfile(userId);
+    // Batas harian (dokumen fitur): tiap jenis kebiasaan memberi poin sekali per hari.
+    const earned = prof.habit_log[body.action] === today ? 0 : base;
+    prof.habit_log[body.action] = today;
     if (prof.streak_last_date !== today) {
       prof.streak_count += 1;
       prof.streak_last_date = today;
@@ -62,6 +88,9 @@ gamificationRoutes.post('/gamification/habit', requireAuth, zValidator('json', h
   const { data: prof } = await supabase.from('profiles').select('*').eq('id', userId).single();
   if (!prof) return c.json({ error: 'Profil belum ada, jalankan onboarding dulu' }, 404);
 
+  const habitLog = ((prof.habit_log as Record<string, string> | null) ?? {});
+  const earned = habitLog[body.action] === today ? 0 : base;
+  habitLog[body.action] = today;
   const newStreak = prof.streak_last_date === today ? (prof.streak_count as number) : (prof.streak_count as number) + 1;
   const newPoints = (prof.points as number) + earned;
   const charCfg = (prof.character_config as Record<string, unknown>) ?? {};
@@ -75,6 +104,7 @@ gamificationRoutes.post('/gamification/habit', requireAuth, zValidator('json', h
       streak_freeze_used_at: body.use_streak_holiday ? today : prof.streak_freeze_used_at,
       points: newPoints,
       character_config: charCfg,
+      habit_log: habitLog,
     })
     .eq('id', userId);
 
@@ -91,26 +121,32 @@ gamificationRoutes.put('/gamification/character', requireAuth, zValidator('json'
   const userId = c.get('userId');
   const body = c.req.valid('json');
 
+  const accessories = body.accessories ?? [];
+
   if (!isSupabaseConfigured()) {
     const prof = memoryStore.getOrCreateProfile(userId);
+    const bad = checkAccessories(accessories, prof.streak_count);
+    if (bad) return c.json({ error: bad }, 400);
     prof.character_config = {
       ...prof.character_config,
       name: body.name,
       shape: body.shape,
       color: body.color,
-      accessories: body.accessories ?? prof.character_config.accessories,
+      accessories,
     };
     return c.json({ character_config: prof.character_config });
   }
 
   const supabase = getSupabaseAdmin();
-  const { data: prof } = await supabase.from('profiles').select('character_config').eq('id', userId).single();
+  const { data: prof } = await supabase.from('profiles').select('character_config, streak_count').eq('id', userId).single();
+  const bad = checkAccessories(accessories, (prof?.streak_count as number) ?? 0);
+  if (bad) return c.json({ error: bad }, 400);
   const updated = {
     ...((prof?.character_config as Record<string, unknown>) ?? {}),
     name: body.name,
     shape: body.shape,
     color: body.color,
-    accessories: body.accessories ?? [],
+    accessories,
   };
   await supabase.from('profiles').update({ character_config: updated }).eq('id', userId);
   return c.json({ character_config: updated });

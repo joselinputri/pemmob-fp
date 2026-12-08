@@ -26,6 +26,7 @@ export interface MemoryProfile {
   };
   consent_audio_recording: boolean;
   consent_ai_diary: boolean;
+  habit_log: Record<string, string>;
 }
 
 export interface MemoryContact {
@@ -56,6 +57,7 @@ export interface MemorySession {
   last_address?: string;
   last_location_at?: string;
   cancel_pin_hash?: string;
+  cancel_pin_attempts?: number;
   trigger_source?: string;
   created_at: string;
   ended_at?: string;
@@ -142,13 +144,34 @@ export const memoryStore = {
         },
         consent_audio_recording: false,
         consent_ai_diary: false,
+        habit_log: {},
       };
       this.profiles.set(userId, p);
     }
     return p;
   },
 
-  hashPin(pin: string): string {
-    return crypto.createHash('sha256').update(pin).digest('hex');
-  },
+  hashPin,
+  verifyPin,
 };
+
+/** PIN 4-12 digit mudah ditebak offline kalau hanya SHA-256, jadi pakai scrypt + salt acak. */
+export function hashPin(pin: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  return `scrypt:${salt}:${crypto.scryptSync(pin, salt, 32).toString('hex')}`;
+}
+
+export function verifyPin(pin: string, stored: string): boolean {
+  const parts = stored.split(':');
+  // Hash lama (SHA-256 polos) dari sesi yang dibuat sebelum perubahan ini.
+  const expected = parts.length === 3 ? parts[2] : stored;
+  const actual =
+    parts.length === 3
+      ? crypto.scryptSync(pin, parts[1], 32).toString('hex')
+      : crypto.createHash('sha256').update(pin).digest('hex');
+  const a = Buffer.from(actual, 'hex');
+  const b = Buffer.from(expected, 'hex');
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+export const MAX_PIN_ATTEMPTS = 5;

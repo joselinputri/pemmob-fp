@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Lumi versi ikon: lentera bulat dengan mata dan pipi. Area aman 66dp di tengah. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path android:pathData="M48,30 A6,5 0 0,1 60,30" android:strokeColor="#1F4A70" android:strokeWidth="2.4" />
+    <path android:fillColor="#FFE08A" android:pathData="M54,36 C68,36 75,46 75,58 C75,70 67,78 54,78 C41,78 33,70 33,58 C33,46 40,36 54,36 Z" />
+    <path android:fillColor="#2C5C86" android:pathData="M44,31 L64,31 A3,3 0 0,1 67,34 L67,36 A3,3 0 0,1 64,39 L44,39 A3,3 0 0,1 41,36 L41,34 A3,3 0 0,1 44,31 Z" />
+    <path android:fillColor="#1C2A36" android:pathData="M46,55 m-3,0 a3,3.6 0 1,0 6,0 a3,3.6 0 1,0 -6,0" />
+    <path android:fillColor="#1C2A36" android:pathData="M62,55 m-3,0 a3,3.6 0 1,0 6,0 a3,3.6 0 1,0 -6,0" />
+    <path android:fillColor="#FFB8B0" android:pathData="M41,62 m-3.5,0 a3.5,2 0 1,0 7,0 a3.5,2 0 1,0 -7,0" />
+    <path android:fillColor="#FFB8B0" android:pathData="M67,62 m-3.5,0 a3.5,2 0 1,0 7,0 a3.5,2 0 1,0 -7,0" />
+    <path android:strokeColor="#1C2A36" android:strokeWidth="1.8" android:strokeLineCap="round" android:pathData="M51,61 Q54,64 57,61" />
+</vector>

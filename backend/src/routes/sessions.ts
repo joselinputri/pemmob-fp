@@ -5,7 +5,7 @@ import crypto from 'node:crypto';
 import { getEnv, isSupabaseConfigured } from '../config/env.js';
 import { getSupabaseAdmin, requireAuth } from '../lib/supabase.js';
 import { sendPushNotification } from '../lib/fcm.js';
-import { memoryStore } from '../lib/store.js';
+import { memoryStore, verifyPin, MAX_PIN_ATTEMPTS } from '../lib/store.js';
 
 type EnvVars = { Variables: { userId: string } };
 export const sessionRoutes = new Hono<EnvVars>();
@@ -37,9 +37,21 @@ const cancelSchema = z.object({
   is_false_alarm: z.boolean().default(false),
 });
 
-function buildShareUrl(shareToken: string): string {
+/**
+ * Link pantau untuk kontak. `api` memberi tahu halaman web-link ke backend
+ * mana harus bertanya (sebelumnya halaman selalu jatuh ke localhost:3000).
+ */
+function buildShareUrl(shareToken: string, apiOrigin: string): string {
   const { WEB_LINK_BASE_URL } = getEnv();
-  return `${WEB_LINK_BASE_URL.replace(/\/$/, '')}/?token=${shareToken}`;
+  return `${WEB_LINK_BASE_URL.replace(/\/$/, '')}/?token=${shareToken}&api=${encodeURIComponent(apiOrigin)}`;
+}
+
+const originOf = (url: string) => new URL(url).origin;
+
+/** Hash PIN dan hitungan percobaan tidak pernah dikirim ke klien. */
+function publicSession<T extends { cancel_pin_hash?: unknown; cancel_pin_attempts?: unknown }>(s: T) {
+  const { cancel_pin_hash: _h, cancel_pin_attempts: _a, ...rest } = s;
+  return rest;
 }
 
 async function notifyContacts(userId: string, title: string, body: string, shareUrl: string) {
@@ -95,11 +107,11 @@ sessionRoutes.post('/sessions/start', requireAuth, zValidator('json', startSessi
       created_at: now.toISOString(),
     };
     memoryStore.sessions.set(session.id, session);
-    const shareUrl = buildShareUrl(shareToken);
+    const shareUrl = buildShareUrl(shareToken, originOf(c.req.url));
     if (initialStatus === 'sos_triggered') {
       await notifyContacts(userId, 'DARURAT: SOS Lumi Aktif', `Butuh bantuan di ${body.address ?? `${body.lat}, ${body.lng}`}`, shareUrl);
     }
-    return c.json({ session, share_url: shareUrl }, 201);
+    return c.json({ session: publicSession(session), share_url: shareUrl }, 201);
   }
 
   const supabase = getSupabaseAdmin();
@@ -129,12 +141,12 @@ sessionRoutes.post('/sessions/start', requireAuth, zValidator('json', startSessi
 
   if (error) return c.json({ error: error.message }, 500);
 
-  const shareUrl = buildShareUrl(session.share_token as string);
+  const shareUrl = buildShareUrl(session.share_token as string, originOf(c.req.url));
   if (initialStatus === 'sos_triggered') {
     await notifyContacts(userId, 'DARURAT: SOS Lumi Aktif', `Butuh bantuan di ${body.address ?? `${body.lat}, ${body.lng}`}`, shareUrl);
   }
 
-  return c.json({ session, share_url: shareUrl }, 201);
+  return c.json({ session: publicSession(session), share_url: shareUrl }, 201);
 });
 
 // POST /api/sessions/:id/location - Live location heartbeat
@@ -155,6 +167,15 @@ sessionRoutes.post('/sessions/:id/location', requireAuth, zValidator('json', loc
   }
 
   const supabase = getSupabaseAdmin();
+  // Cek kepemilikan dulu: tanpa ini user lain bisa menyisipkan titik palsu ke jejak lokasi korban.
+  const { data: owned } = await supabase
+    .from('safety_sessions')
+    .select('id')
+    .eq('id', sessionId)
+    .eq('user_id', userId)
+    .maybeSingle();
+  if (!owned) return c.json({ error: 'Sesi tidak ditemukan' }, 404);
+
   await supabase.from('location_points').insert({
     session_id: sessionId,
     user_id: userId,
@@ -209,7 +230,8 @@ sessionRoutes.post('/sessions/:id/checkin', requireAuth, async (c) => {
   await supabase
     .from('safety_sessions')
     .update({ last_check_in_at: now.toISOString(), next_check_in_at: nextCheckIn })
-    .eq('id', sessionId);
+    .eq('id', sessionId)
+    .eq('user_id', userId);
 
   return c.json({ ok: true, next_check_in_at: nextCheckIn });
 });
@@ -225,7 +247,7 @@ sessionRoutes.post('/sessions/:id/trigger-sos', requireAuth, async (c) => {
     if (!s || s.user_id !== userId) return c.json({ error: 'Sesi tidak ditemukan' }, 404);
     s.status = 'sos_triggered';
     s.trigger_source = trigger_source;
-    const shareUrl = buildShareUrl(s.share_token);
+    const shareUrl = buildShareUrl(s.share_token, originOf(c.req.url));
     await notifyContacts(userId, 'DARURAT: SOS Lumi Aktif', `Pemicu: ${trigger_source}. Lokasi: ${s.last_lat}, ${s.last_lng}`, shareUrl);
     return c.json({ status: 'sos_triggered', share_url: shareUrl });
   }
@@ -240,7 +262,7 @@ sessionRoutes.post('/sessions/:id/trigger-sos', requireAuth, async (c) => {
     .single();
 
   if (error || !session) return c.json({ error: 'Sesi tidak ditemukan' }, 404);
-  const shareUrl = buildShareUrl(session.share_token as string);
+  const shareUrl = buildShareUrl(session.share_token as string, originOf(c.req.url));
   await notifyContacts(
     userId,
     'DARURAT: SOS Lumi Aktif',
@@ -262,14 +284,18 @@ sessionRoutes.post('/sessions/:id/complete', requireAuth, zValidator('json', can
     const s = memoryStore.sessions.get(sessionId);
     if (!s || s.user_id !== userId) return c.json({ error: 'Sesi tidak ditemukan' }, 404);
     if (s.mode === 'tahan_freeze' && s.cancel_pin_hash) {
-      if (!body.pin || memoryStore.hashPin(body.pin) !== s.cancel_pin_hash) {
+      if ((s.cancel_pin_attempts ?? 0) >= MAX_PIN_ATTEMPTS) {
+        return c.json({ error: 'Terlalu banyak PIN salah. SOS tetap aktif.' }, 429);
+      }
+      if (!body.pin || !verifyPin(body.pin, s.cancel_pin_hash)) {
+        s.cancel_pin_attempts = (s.cancel_pin_attempts ?? 0) + 1;
         return c.json({ error: 'PIN pembatalan salah (Mode Tahan-Freeze).' }, 403);
       }
     }
     s.status = newStatus;
     s.ended_at = now;
     if (body.is_false_alarm) {
-      await notifyContacts(userId, 'Info Lumi: Tadi Salah Pencet', 'Pengguna mengonfirmasi kondisi aman.', buildShareUrl(s.share_token));
+      await notifyContacts(userId, 'Info Lumi: Tadi Salah Pencet', 'Pengguna mengonfirmasi kondisi aman.', buildShareUrl(s.share_token, originOf(c.req.url)));
     }
     return c.json({ status: newStatus, ended_at: now });
   }
@@ -284,7 +310,17 @@ sessionRoutes.post('/sessions/:id/complete', requireAuth, zValidator('json', can
 
   if (!existing) return c.json({ error: 'Sesi tidak ditemukan' }, 404);
   if (existing.mode === 'tahan_freeze' && existing.cancel_pin_hash) {
-    if (!body.pin || memoryStore.hashPin(body.pin) !== existing.cancel_pin_hash) {
+    // Batas percobaan di DB (bukan memori) karena Vercel serverless tidak berbagi memori.
+    const attempts = (existing.cancel_pin_attempts as number | null) ?? 0;
+    if (attempts >= MAX_PIN_ATTEMPTS) {
+      return c.json({ error: 'Terlalu banyak PIN salah. SOS tetap aktif.' }, 429);
+    }
+    if (!body.pin || !verifyPin(body.pin, existing.cancel_pin_hash as string)) {
+      await supabase
+        .from('safety_sessions')
+        .update({ cancel_pin_attempts: attempts + 1 })
+        .eq('id', sessionId)
+        .eq('user_id', userId);
       return c.json({ error: 'PIN pembatalan salah (Mode Tahan-Freeze).' }, 403);
     }
   }
@@ -292,14 +328,15 @@ sessionRoutes.post('/sessions/:id/complete', requireAuth, zValidator('json', can
   await supabase
     .from('safety_sessions')
     .update({ status: newStatus, ended_at: now })
-    .eq('id', sessionId);
+    .eq('id', sessionId)
+    .eq('user_id', userId);
 
   if (body.is_false_alarm) {
     await notifyContacts(
       userId,
       'Info Lumi: Tadi Salah Pencet',
       'Pengguna mengonfirmasi kondisi aman.',
-      buildShareUrl(existing.share_token as string)
+      buildShareUrl(existing.share_token as string, originOf(c.req.url))
     );
   }
   return c.json({ status: newStatus, ended_at: now });
@@ -313,12 +350,13 @@ sessionRoutes.get('/share/:token', async (c) => {
     const s = Array.from(memoryStore.sessions.values()).find((x) => x.share_token === token);
     if (!s) return c.json({ error: 'Link tidak valid atau sudah kedaluwarsa' }, 404);
     const ev = memoryStore.evidence.get(s.id) ?? [];
+    const live = s.status === 'active' || s.status === 'sos_triggered';
     return c.json({
       mode: s.mode,
       status: s.status,
-      last_lat: s.last_lat,
-      last_lng: s.last_lng,
-      last_address: s.last_address,
+      last_lat: live ? s.last_lat : null,
+      last_lng: live ? s.last_lng : null,
+      last_address: live ? s.last_address : null,
       last_location_at: s.last_location_at,
       destination_name: s.destination_name,
       evidence_chunks_count: ev.length,
@@ -340,8 +378,14 @@ sessionRoutes.get('/share/:token', async (c) => {
     .select('id', { count: 'exact', head: true })
     .eq('session_id', session.id);
 
+  // Setelah selesai, link tidak lagi membocorkan lokasi; id sesi tidak pernah dikirim.
+  const { id: _id, ...publicSession } = session;
+  const live = session.status === 'active' || session.status === 'sos_triggered';
   return c.json({
-    ...session,
+    ...publicSession,
+    last_lat: live ? session.last_lat : null,
+    last_lng: live ? session.last_lng : null,
+    last_address: live ? session.last_address : null,
     evidence_chunks_count: count ?? 0,
     disclaimer: 'Lumi membantu memanggil bantuan. Untuk darurat segera hubungi 112.',
   });

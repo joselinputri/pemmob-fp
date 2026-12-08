@@ -18,7 +18,9 @@ directoryRoutes.get('/directory/hotlines', (c) => {
 directoryRoutes.get('/directory/nearby', async (c) => {
   const lat = Number(c.req.query('lat') ?? '-7.2575');
   const lng = Number(c.req.query('lng') ?? '112.7521');
-  const radius = Number(c.req.query('radius') ?? '5000');
+  const r = Number(c.req.query('radius') ?? '5000');
+  const radius = Number.isFinite(r) ? Math.max(500, Math.min(10_000, r)) : 5000;
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return c.json({ error: 'lat/lng tidak valid' }, 400);
   const category = c.req.query('category') || null;
 
   if (isSupabaseConfigured()) {

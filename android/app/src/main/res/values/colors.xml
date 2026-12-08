@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="lumi_bg">#FFFFFFFF</color>
+    <color name="lumi_band">#FFE5EFF6</color>
+    <color name="lumi_primary">#FF2C5C86</color>
+    <color name="call_bg">#FF121C27</color>
+</resources>

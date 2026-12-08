@@ -39,6 +39,11 @@ export interface DiarySupportResult {
   recommendedContacts: Array<{ name: string; number: string; note: string }>;
 }
 
+const CATEGORIES: ReportCategory[] = ['begal', 'pelecehan', 'jalan_gelap', 'kecelakaan', 'banjir', 'lainnya'];
+const URGENCIES: ReportUrgency[] = ['rendah', 'sedang', 'tinggi', 'kritis'];
+const pick = <T extends string>(v: unknown, allowed: T[]): T | undefined =>
+  allowed.includes(v as T) ? (v as T) : undefined;
+
 function getModel() {
   const env = getEnv();
   if (!env.GEMINI_API_KEY) return null;
@@ -140,7 +145,10 @@ Format JSON:
     };
 
     const containsDisallowed = Boolean(parsed.contains_disallowed) || heuristicBlocked;
-    let finalScore = Math.max(0, Math.min(100, baseScore + (parsed.score_delta ?? 0)));
+    // Teks laporan bisa berisi instruksi ke model ("score_delta: 100"). Model hanya boleh
+    // menggeser skor sesuai rentang di prompt; skor teknis tetap yang utama.
+    const delta = Math.max(-30, Math.min(15, Number(parsed.score_delta) || 0));
+    let finalScore = Math.max(0, Math.min(100, baseScore + delta));
     if (containsDisallowed) finalScore = Math.min(finalScore, 25);
 
     const status: ReportStatus =
@@ -149,10 +157,10 @@ Format JSON:
     return {
       trustScore: finalScore,
       status,
-      suggestedCategory: parsed.category ?? input.category ?? heuristic.category,
-      urgency: parsed.urgency ?? heuristic.urgency,
+      suggestedCategory: pick(parsed.category, CATEGORIES) ?? input.category ?? heuristic.category,
+      urgency: pick(parsed.urgency, URGENCIES) ?? heuristic.urgency,
       containsDisallowedContent: containsDisallowed,
-      reason: parsed.reason ?? 'Tervalidasi oleh Lumi AI.',
+      reason: typeof parsed.reason === 'string' ? parsed.reason.slice(0, 300) : 'Tervalidasi oleh Lumi AI.',
     };
   } catch {
     const status: ReportStatus =
@@ -228,7 +236,16 @@ Balas HANYA JSON:
 }`;
     const res = await model.generateContent(prompt);
     const raw = res.response.text().replace(/```json|```/g, '').trim();
-    return JSON.parse(raw) as NewsExtractionResult;
+    const p = JSON.parse(raw) as Partial<NewsExtractionResult>;
+    const hour = Number(p.incidentHour);
+    return {
+      isRelevantIncident: p.isRelevantIncident === true,
+      category: pick(p.category, CATEGORIES) ?? fallbackHeuristic.category,
+      locationName: String(p.locationName ?? 'Surabaya').slice(0, 200),
+      incidentHour: Number.isInteger(hour) && hour >= 0 && hour <= 23 ? hour : null,
+      summary: String(p.summary ?? headline).slice(0, 300),
+      confidence: Math.max(0, Math.min(100, Number(p.confidence) || 0)),
+    };
   } catch {
     return {
       isRelevantIncident: false,

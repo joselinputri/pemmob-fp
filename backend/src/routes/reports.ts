@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { zValidator } from '@hono/zod-validator';
 import crypto from 'node:crypto';
 import { isSupabaseConfigured } from '../config/env.js';
+import { getEnv } from '../config/env.js';
 import { getSupabaseAdmin, requireAuth } from '../lib/supabase.js';
 import { validateReportWithAI, extractNewsIncidentWithAI } from '../lib/gemini.js';
 import { memoryStore } from '../lib/store.js';
@@ -37,6 +38,17 @@ const newsExtractSchema = z.object({
   lng: z.number().min(-180).max(180).optional(),
 });
 
+const photoUploadSchema = z.object({ file_ext: z.enum(['jpg', 'png']).default('jpg') });
+
+/** Path foto hanya sah kalau berada di folder milik pelapor sendiri. */
+const ownPhotoPath = (userId: string, path: string) =>
+  path.startsWith(`${userId}/`) && /^[A-Za-z0-9_-]+\/[A-Za-z0-9-]+\.(jpg|png)$/.test(path);
+
+const clampRadius = (v: string | undefined, def: number) => {
+  const n = Number(v ?? def);
+  return Number.isFinite(n) ? Math.max(100, Math.min(10_000, n)) : def;
+};
+
 function approxDistanceMeters(lat1: number, lng1: number, lat2: number, lng2: number): number {
   const R = 6371000;
   const toRad = (d: number) => (d * Math.PI) / 180;
@@ -48,11 +60,41 @@ function approxDistanceMeters(lat1: number, lng1: number, lat2: number, lng2: nu
   return Math.round(2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
 }
 
+// POST /api/reports/photo-upload-url - Signed upload ke bucket privat lumi-reports (foto kamera langsung)
+reportRoutes.post('/reports/photo-upload-url', requireAuth, zValidator('json', photoUploadSchema), async (c) => {
+  const userId = c.get('userId');
+  const { file_ext } = c.req.valid('json');
+  const storagePath = `${userId}/${crypto.randomUUID()}.${file_ext}`;
+
+  if (!isSupabaseConfigured()) {
+    return c.json({ storage_path: storagePath, signed_upload_url: `https://mock-storage.local/upload/${storagePath}` }, 201);
+  }
+  const { data, error } = await getSupabaseAdmin().storage.from('lumi-reports').createSignedUploadUrl(storagePath);
+  if (error) return c.json({ error: error.message }, 500);
+  return c.json({ storage_path: storagePath, signed_upload_url: data.signedUrl, token: data.token }, 201);
+});
+
 // POST /api/reports - Create report with AI trust score & auto-categorization
 reportRoutes.post('/reports', requireAuth, zValidator('json', createReportSchema), async (c) => {
   const userId = c.get('userId');
   const body = c.req.valid('json');
   const distanceMeters = approxDistanceMeters(body.lat, body.lng, body.reporter_lat, body.reporter_lng);
+
+  // "Foto kamera" menaikkan skor, jadi tidak boleh sekadar klaim klien:
+  // harus ada path foto milik pelapor (dan di Supabase, filenya benar-benar ada).
+  let hasCameraPhoto = false;
+  if (body.photo_storage_path) {
+    if (!ownPhotoPath(userId, body.photo_storage_path)) {
+      return c.json({ error: 'Foto laporan tidak valid' }, 400);
+    }
+    hasCameraPhoto = true;
+    if (isSupabaseConfigured()) {
+      const [folder, file] = body.photo_storage_path.split('/');
+      const { data: found } = await getSupabaseAdmin().storage.from('lumi-reports').list(folder, { search: file, limit: 1 });
+      hasCameraPhoto = (found ?? []).some((f) => f.name === file);
+      if (!hasCameraPhoto) return c.json({ error: 'Foto laporan belum terunggah' }, 400);
+    }
+  }
 
   let reputation = 50;
   if (!isSupabaseConfigured()) {
@@ -67,7 +109,7 @@ reportRoutes.post('/reports', requireAuth, zValidator('json', createReportSchema
     description: body.description,
     category: body.category,
     distanceMeters,
-    hasCameraPhoto: body.has_camera_photo,
+    hasCameraPhoto,
     isFromGallery: body.is_from_gallery,
     reporterReputation: reputation,
     isDuplicateHash: false,
@@ -145,7 +187,8 @@ reportRoutes.post('/reports', requireAuth, zValidator('json', createReportSchema
 reportRoutes.get('/reports/nearby', async (c) => {
   const lat = Number(c.req.query('lat') ?? '-7.2575'); // Surabaya default
   const lng = Number(c.req.query('lng') ?? '112.7521');
-  const radius = Number(c.req.query('radius') ?? '3000');
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return c.json({ error: 'lat/lng tidak valid' }, 400);
+  const radius = clampRadius(c.req.query('radius'), 3000);
   const category = c.req.query('category') || null;
   const timeFilter = (c.req.query('time') as 'all' | 'day' | 'night') || 'all';
 
@@ -208,7 +251,14 @@ reportRoutes.post('/reports/:id/react', requireAuth, zValidator('json', reaction
 });
 
 // POST /api/reports/extract-news - "Berita lokal menjadi titik di peta"
-reportRoutes.post('/reports/extract-news', requireAuth, zValidator('json', newsExtractSchema), async (c) => {
+// Hanya admin: tanpa ini user anonim mana pun bisa menaruh titik "terverifikasi" di mana saja.
+reportRoutes.post('/reports/extract-news', zValidator('json', newsExtractSchema), async (c) => {
+  const { ADMIN_API_KEY } = getEnv();
+  const given = Buffer.from(c.req.header('x-admin-key') ?? '');
+  const expected = Buffer.from(ADMIN_API_KEY);
+  if (!ADMIN_API_KEY || given.length !== expected.length || !crypto.timingSafeEqual(given, expected)) {
+    return c.json({ error: 'Forbidden' }, 403);
+  }
   const body = c.req.valid('json');
   const extracted = await extractNewsIncidentWithAI(body.headline, body.snippet);
 

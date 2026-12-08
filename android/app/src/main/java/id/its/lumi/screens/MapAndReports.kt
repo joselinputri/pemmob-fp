@@ -1,0 +1,374 @@
+package id.its.lumi.screens
+
+import android.content.Intent
+import android.graphics.BitmapFactory
+import android.provider.MediaStore
+import android.view.Gravity
+import android.view.View
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import id.its.lumi.MainActivity
+import id.its.lumi.Screen
+import id.its.lumi.core.Async
+import id.its.lumi.core.Btn
+import id.its.lumi.core.C
+import id.its.lumi.core.Ic
+import id.its.lumi.core.MATCH
+import id.its.lumi.core.T
+import id.its.lumi.core.WRAP
+import id.its.lumi.core.badge
+import id.its.lumi.core.button
+import id.its.lumi.core.card
+import id.its.lumi.core.chip
+import id.its.lumi.core.dp
+import id.its.lumi.core.enter
+import id.its.lumi.core.field
+import id.its.lumi.core.flp
+import id.its.lumi.core.hbox
+import id.its.lumi.core.hscroll
+import id.its.lumi.core.icon
+import id.its.lumi.core.iconDot
+import id.its.lumi.core.labeled
+import id.its.lumi.core.lp
+import id.its.lumi.core.pressable
+import id.its.lumi.core.scroll
+import id.its.lumi.core.shape
+import id.its.lumi.core.text
+import id.its.lumi.core.toast
+import id.its.lumi.core.userMessage
+import id.its.lumi.core.vbox
+import id.its.lumi.data.Report
+import id.its.lumi.data.RouteOption
+import id.its.lumi.data.categoryLabel
+import id.its.lumi.sensors.LocationService
+import id.its.lumi.state.AppState
+import id.its.lumi.widgets.Mood
+import id.its.lumi.widgets.TileMapView
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.time.LocalTime
+
+val categoryIcon = mapOf(
+    "begal" to Ic.REPORT, "pelecehan" to Ic.FRONT_HAND, "jalan_gelap" to Ic.LIGHTBULB,
+    "kecelakaan" to Ic.CAR_CRASH, "banjir" to Ic.WATER, "lainnya" to Ic.INFO,
+)
+
+fun timeAgo(t: Long?): String {
+    if (t == null) return ""
+    val m = (System.currentTimeMillis() - t) / 60_000
+    return when {
+        m < 60 -> "${m.coerceIn(1, 59)} menit lalu"
+        m < 1440 -> "${m / 60} jam lalu"
+        else -> "${m / 1440} hari lalu"
+    }
+}
+
+class MapTab(act: MainActivity) : Screen(act) {
+    private lateinit var map: TileMapView
+    private lateinit var list: LinearLayout
+    private lateinit var filters: LinearLayout
+    private var time = "all"
+    private var category: String? = null
+    private var center = LocationService.FALLBACK
+    private var loaded = false
+
+    override fun build(): View = act.run {
+        map = TileMapView(this).apply { moveTo(center.lat, center.lng, 14.0) }
+        list = vbox()
+        filters = vbox()
+        val sheet = vbox(20, 10) {
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(C.BG)
+                cornerRadii = floatArrayOf(dp(32).toFloat(), dp(32).toFloat(), dp(32).toFloat(), dp(32).toFloat(), 0f, 0f, 0f, 0f)
+            }
+            elevation = dp(10).toFloat()
+            addView(View(context).apply { background = shape(C.LINE, dp(9).toFloat()) }.lp(dp(40), dp(5), gravity = Gravity.CENTER_HORIZONTAL, bottom = 12))
+            addView(hbox {
+                addView(text("Laporan sekitar", T.TITLE).lp(0, WRAP, 1f))
+                addView(button("Lapor", Btn.PRIMARY, Ic.ADD_LOCATION_ALT, height = 44) { act.push(ReportFormScreen(act)) }.lp(WRAP, WRAP))
+            })
+            addView(text("Dari laporan warga dan berita, bukan data resmi kepolisian.", T.SMALL, C.MUTED).lp(top = 2, bottom = 10))
+            addView(scroll(list).lp(MATCH, dp(220)))
+        }
+        FrameLayout(this).apply {
+            addView(map.flp(MATCH, MATCH))
+            addView(filters.flp(MATCH, WRAP, l = 16, r = 16, t = 0).apply { setPadding(0, act.topInset + dp(8), 0, 0) })
+            addView(sheet.flp(MATCH, WRAP, android.view.Gravity.BOTTOM))
+            renderFilters()
+        }
+    }
+
+    private fun renderFilters(): Unit = act.run {
+        filters.removeAllViews()
+        filters.addView(hbox {
+            addView(hbox {
+                background = shape(C.BG, dp(999).toFloat())
+                elevation = dp(4).toFloat()
+                setPadding(dp(4), dp(4), dp(4), dp(4))
+                listOf("all" to "Semua", "day" to "Siang", "night" to "Malam").forEach { (k, v) ->
+                    addView(text(v, T.SUB, if (k == time) C.INK else C.MUTED) {
+                        gravity = Gravity.CENTER
+                        background = if (k == time) shape(C.BAND, dp(999).toFloat()) else null
+                        contentDescription = "Filter $v"
+                        pressable { time = k; renderFilters(); load() }
+                    }.lp(0, dp(40), 1f))
+                }
+            }.lp(0, WRAP, 1f, end = 8))
+            addView(icon(Ic.ALT_ROUTE, 24f, C.PRIMARY_STRONG).apply {
+                background = android.graphics.drawable.GradientDrawable().apply { shape = android.graphics.drawable.GradientDrawable.OVAL; setColor(C.BG) }
+                elevation = dp(4).toFloat()
+                contentDescription = "Cek Rute"
+                pressable { act.push(RouteScreen(act)) }
+            }.lp(dp(48), dp(48)))
+        })
+        filters.addView(hscroll(hbox {
+            categoryLabel.forEach { (k, v) ->
+                addView(chip(v, category == k, categoryIcon[k]) { category = if (category == k) null else k; renderFilters(); load() }.apply { elevation = dp(2).toFloat() }.lp(WRAP, WRAP, end = 8))
+            }
+        }).lp(top = 8))
+    }
+
+    override fun onShow() {
+        if (loaded) return
+        loaded = true
+        act.withLocation {
+            AppState.location.current(withAddress = false) { f ->
+                if (f != null) { center = f; map.me = doubleArrayOf(f.lat, f.lng); map.moveTo(f.lat, f.lng, 15.0) }
+                load()
+            }
+        }
+    }
+
+    private fun load(): Unit = act.run {
+        list.removeAllViews()
+        list.addView(text("Memuat…", T.BODY, C.MUTED))
+        Async.run({ AppState.api.reportsNearby(center.lat, center.lng, category, time) }) { r ->
+            list.removeAllViews()
+            r.onFailure { e ->
+                list.addView(card(C.WARN_BG) {
+                    addView(text(e.userMessage(), T.SUB, C.WARN_FG))
+                    addView(button("Coba lagi", Btn.TEXT) { load() }.lp(WRAP, WRAP))
+                })
+            }.onSuccess { reports ->
+                map.markers = reports.map { rep -> TileMapView.Marker(rep.lat, rep.lng, categoryIcon[rep.category] ?: Ic.INFO, rep.verified, categoryLabel[rep.category] ?: "") { detail(rep) } }
+                if (reports.isEmpty()) list.addView(emptyState("Belum ada laporan di sekitar", "Radius 3 km. Kalau kamu melihat sesuatu, ketuk Lapor."))
+                reports.forEachIndexed { i, rep -> list.addView(reportTile(rep).lp(bottom = 8).enter(i)) }
+            }
+        }
+    }
+
+    private fun reportTile(r: Report): View = act.run {
+        card(C.TINT) {
+            addView(hbox {
+                addView(iconDot(categoryIcon[r.category] ?: Ic.INFO, C.BG))
+                addView(vbox {
+                    addView(text(categoryLabel[r.category] ?: r.category, T.SUB))
+                    addView(text(listOfNotNull(r.address, timeAgo(r.createdAt).ifEmpty { null }, if (r.fromNews) "dari berita" else null).joinToString(" · "), T.SMALL, C.MUTED) {
+                        maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
+                    })
+                }.lp(0, WRAP, 1f, start = 12, end = 8))
+                addView(badge(r.verified, if (r.verified) "Terverifikasi" else "Perlu dicek"))
+            })
+            contentDescription = "${categoryLabel[r.category]}, ${if (r.verified) "terverifikasi" else "perlu dicek"}"
+            pressable { detail(r) }
+        }
+    }
+
+    private fun detail(r: Report) {
+        map.moveTo(r.lat, r.lng, 16.0)
+        var picked: String? = null
+        sheet { d ->
+            addView(act.hbox {
+                addView(act.text(categoryLabel[r.category] ?: r.category, T.H1).lp(0, WRAP, 1f))
+                addView(act.badge(r.verified, (if (r.verified) "Terverifikasi" else "Perlu dicek") + " · ${r.trustScore}"))
+            })
+            addView(act.text(listOfNotNull(r.address, timeAgo(r.createdAt)).joinToString(" · "), T.SMALL, C.MUTED).lp(top = 4))
+            addView(act.text(r.description, T.BODY).lp(top = 12))
+            addView(act.card(C.TINT) { addView(act.text(r.reason ?: "Skor kepercayaan dihitung AI dari jarak pelapor, keaslian foto, reputasi pelapor, dan isi laporan.", T.SMALL)) }.lp(top = 12))
+            addView(act.text("Kamu di sekitar sini?", T.SUB).lp(top = 16, bottom = 8))
+            val row = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+            val thanks = act.text("", T.SUB, C.SAFE_FG)
+            fun render() {
+                row.removeAllViews()
+                listOf("saya_juga_lihat" to "Saya juga lihat", "sudah_aman" to "Sudah aman", "hati_hati_ya" to "Hati-hati ya", "info_keliru" to "Info keliru").chunked(2).forEach { pair ->
+                    row.addView(act.hbox {
+                        pair.forEach { (k, v) ->
+                            addView(act.chip(v, picked == k) {
+                                if (picked != null) return@chip
+                                picked = k; render()
+                                Async.run({ AppState.api.react(r.id, k) }) { res ->
+                                    if (res.isSuccess) { thanks.text = "Terima kasih. Konfirmasimu membantu warga lain."; AppState.habit("konfirmasi_laporan") }
+                                    else { picked = null; render(); act.toast(res.exceptionOrNull()!!.userMessage()) }
+                                }
+                            }.lp(0, WRAP, 1f, end = 8, bottom = 8))
+                        }
+                    })
+                }
+            }
+            render()
+            addView(row)
+            addView(thanks)
+        }
+    }
+}
+
+/** Form lapor kejadian. Nada netral dan tenang. */
+class ReportFormScreen(act: MainActivity) : Screen(act) {
+    private var category: String? = null
+    private var photo: ByteArray? = null
+
+    override fun build(): View = page("Lapor kejadian") {
+        val chips = act.vbox()
+        val photoHost = act.vbox()
+        fun renderChips() {
+            chips.removeAllViews()
+            categoryLabel.entries.chunked(2).forEach { row ->
+                chips.addView(act.hbox { row.forEach { (k, v) -> addView(act.chip(v, category == k, categoryIcon[k]) { category = if (category == k) null else k; renderChips(); renderPhoto(photoHost) }.lp(WRAP, WRAP, end = 8, bottom = 8)) } })
+            }
+        }
+        renderChips()
+        addView(act.text("Jenis kejadian", T.SUB).lp(top = 8, bottom = 8))
+        addView(chips)
+        addView(act.text("Boleh dikosongkan, AI akan memilihkan.", T.SMALL, C.MUTED))
+        val desc = act.field("Apa yang terjadi?", lines = 5, max = 500)
+        addView(act.labeled("Apa yang terjadi?", desc, "Tulis pola lokasi dan waktu. Jangan tulis nama, ciri fisik pelaku, atau nomor HP.").lp(top = 20))
+        addView(photoHost.lp(top = 16))
+        renderPhoto(photoHost)
+        addView(act.text("Titik laporan memakai lokasimu sekarang.", T.SMALL, C.MUTED).lp(top = 8))
+        var busy = false
+        val submit = act.button("Kirim laporan") {
+            if (busy) return@button
+            val text = desc.text.toString().trim()
+            if (text.length < 5) { desc.error = "Ceritakan singkat apa yang terjadi (minimal 5 huruf)."; return@button }
+            busy = true
+            act.toast("AI sedang memeriksa…")
+            act.withLocation { send(text) { busy = false } }
+        }
+        addView(submit.lp(top = 20))
+    }
+
+    private fun renderPhoto(host: LinearLayout): Unit = act.run {
+        host.removeAllViews()
+        if (category == "pelecehan") {
+            host.addView(card(C.LILAC_BG) { addView(text("Laporan pelecehan tidak menampilkan foto ke publik. Kalau kamu butuh dukungan, buka tab Bantuan.", T.BODY, C.LILAC_FG)) })
+            return@run
+        }
+        host.addView(button(if (photo == null) "Ambil foto dari kamera" else "Foto siap, ambil ulang", Btn.OUTLINE, if (photo == null) Ic.PHOTO_CAMERA else Ic.CHECK_CIRCLE) {
+            act.withPermissions(android.Manifest.permission.CAMERA) { ok ->
+                if (!ok) return@withPermissions
+                val i = Intent(MediaStore.ACTION_IMAGE_CAPTURE)
+                    .putExtra(MediaStore.EXTRA_OUTPUT, PhotoProvider.uri())
+                    .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                act.launchForResult(i) { okResult ->
+                    if (!okResult) return@launchForResult
+                    Async.run({ compress(File(cacheDir, "report_photo.jpg")) }) { r -> photo = r.getOrNull(); renderPhoto(host) }
+                }
+            }
+        })
+    }
+
+    /** Perkecil ke sisi terpanjang 1600 px, JPEG 70%: hemat kuota saat upload. */
+    private fun compress(f: File): ByteArray {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(f.path, bounds)
+        var sample = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 1600) sample *= 2
+        val bmp = BitmapFactory.decodeFile(f.path, BitmapFactory.Options().apply { inSampleSize = sample })
+        val out = ByteArrayOutputStream()
+        bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 70, out)
+        f.delete()
+        return out.toByteArray()
+    }
+
+    private fun send(description: String, done: () -> Unit) {
+        AppState.location.current { fix ->
+            if (fix == null) { done(); act.toast("Izin lokasi dibutuhkan untuk menandai titik laporan."); return@current }
+            val bytes = photo.takeIf { category != "pelecehan" }
+            Async.run({
+                val path = bytes?.let { b -> AppState.api.reportPhotoUploadUrl().also { (_, url) -> if (url != null) AppState.api.uploadSigned(url, b, "image/jpeg") }.first }
+                AppState.api.createReport(category, description, fix.lat, fix.lng, fix.address, path, LocalTime.now().hour)
+            }) { r ->
+                done()
+                r.onFailure { act.toast(it.userMessage()) }.onSuccess { res ->
+                    sheet { d ->
+                        addView(act.text("Laporan diterima", T.TITLE))
+                        addView(act.badge(res.status == "terverifikasi", "${if (res.status == "terverifikasi") "Terverifikasi" else if (res.status == "diragukan") "Diragukan" else "Perlu dicek"} · ${res.score}").lp(WRAP, WRAP, top = 10))
+                        addView(act.text(res.reason, T.BODY).lp(top = 10))
+                        addView(act.text(if (res.status == "diragukan") "Belum tampil di peta sampai ada konfirmasi warga lain." else "Tampil di peta selama 72 jam.", T.SMALL, C.MUTED).lp(top = 8))
+                        addView(act.button("Selesai") { d.dismiss(); act.pop() }.lp(top = 16))
+                    }
+                }
+            }
+        }
+    }
+}
+
+class RouteScreen(act: MainActivity) : Screen(act) {
+    private lateinit var map: TileMapView
+    private lateinit var cards: LinearLayout
+    private var routes: List<RouteOption> = emptyList()
+    private var selected: String? = null
+
+    override fun build(): View = act.run {
+        val dest = field("Tujuan", hint = "Tujuan, misalnya Jl. Keputih Tegal")
+        map = TileMapView(this)
+        cards = hbox(Gravity.TOP)
+        vbox {
+            addView(topBar("Cek Rute"))
+            addView(hbox {
+                addView(dest.lp(0, WRAP, 1f, end = 8))
+                addView(icon(Ic.SEARCH, 24f, C.BG).apply {
+                    background = android.graphics.drawable.GradientDrawable().apply { shape = android.graphics.drawable.GradientDrawable.OVAL; setColor(C.PRIMARY) }
+                    contentDescription = "Cari rute"
+                    pressable { search(dest.text.toString().trim()) }
+                }.lp(dp(52), dp(52)))
+            }.lp(start = 24, end = 24, bottom = 12))
+            addView(map.lp(MATCH, 0, 1f))
+            addView(hscroll(cards.apply { setPadding(dp(16), dp(16), dp(16), dp(8)) }).lp(MATCH, WRAP))
+            addView(text("Skor berdasarkan laporan warga dan data terbuka, bukan jaminan keamanan.", T.SMALL, C.MUTED).lp(start = 24, end = 24, bottom = 16))
+            post { cards.addView(emptyState("Mau lewat mana?", "Lumi membandingkan rute tercepat dengan rute yang paling sedikit titik laporannya.", Mood.CALM).lp(resources.displayMetrics.widthPixels - dp(32), WRAP)) }
+        }
+    }
+
+    private fun search(q: String) {
+        if (q.isEmpty()) return
+        act.toast("Mencari rute…")
+        act.withLocation {
+            AppState.location.current(withAddress = false) { from ->
+                if (from == null) { act.toast("Izin lokasi dibutuhkan untuk titik awal rute."); return@current }
+                Async.run({
+                    val to = AppState.location.geocode(q) ?: throw IllegalStateException("Tujuan tidak ketemu. Coba nama jalan lain.")
+                    AppState.api.checkRoute(from.lat, from.lng, to[0], to[1])
+                }) { r ->
+                    r.onFailure { act.toast(if (it is IllegalStateException) it.message!! else it.userMessage()) }
+                    r.onSuccess { list ->
+                        routes = list
+                        selected = list.firstOrNull { it.label == "teraman" }?.id ?: list.firstOrNull()?.id
+                        map.me = doubleArrayOf(from.lat, from.lng)
+                        render()
+                        map.post { map.fit(list.flatMap { it.points }) }
+                        AppState.habit("cek_rute")
+                    }
+                }
+            }
+        }
+    }
+
+    private fun render(): Unit = act.run {
+        map.lines = routes.sortedBy { it.id == selected }.map { TileMapView.Line(it.points, if (it.id == selected) C.PRIMARY else 0x8856676A.toInt(), if (it.id == selected) 7f else 4f) }
+        cards.removeAllViews()
+        routes.forEachIndexed { i, r ->
+            val label = when (r.label) { "teraman" -> "Teraman"; "tercepat" -> "Tercepat"; else -> "Alternatif" }
+            cards.addView(card(if (r.id == selected) C.BAND else C.TINT) {
+                addView(hbox {
+                    addView(text(label, T.SUB).lp(0, WRAP, 1f))
+                    addView(text("${r.safetyScore}/100", T.SUB, C.PRIMARY_STRONG))
+                })
+                addView(text("${(r.durationSeconds / 60.0).toInt()} menit · ${"%.1f".format(r.distanceMeters / 1000.0)} km", T.SMALL, C.MUTED).lp(top = 2))
+                addView(text(r.explanation, T.SMALL).lp(top = 8))
+                contentDescription = "Rute $label"
+                pressable { selected = r.id; render() }
+            }.lp(dp(230), WRAP, end = 12).enter(i))
+        }
+    }
+}

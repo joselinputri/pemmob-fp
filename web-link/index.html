@@ -35,7 +35,9 @@
   <script>
     const params = new URLSearchParams(window.location.search);
     const token = params.get('token');
-    const apiBase = params.get('api') || 'http://localhost:3000';
+    // Backend menyertakan ?api=<origin backend> di link. Hanya http(s) yang diterima.
+    const apiParam = params.get('api') || '';
+    const apiBase = /^https?:\/\/[^/]+$/.test(apiParam) ? apiParam : 'http://localhost:3000';
 
     const map = L.map('map').setView([-7.2575, 112.7521], 14);
     L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
@@ -69,7 +71,9 @@
         }
 
         document.getElementById('details').textContent =
-          `Alamat terakhir: ${data.last_address || `${data.last_lat}, ${data.last_lng}`} · Bukti audio tersimpan: ${data.evidence_chunks_count || 0} klip.`;
+          data.last_lat == null
+            ? `Lokasi tidak lagi dibagikan. Bukti audio tersimpan: ${data.evidence_chunks_count || 0} klip.`
+            : `Alamat terakhir: ${data.last_address || `${data.last_lat}, ${data.last_lng}`} · Bukti audio tersimpan: ${data.evidence_chunks_count || 0} klip.`;
         document.getElementById('updated').textContent =
           `Diperbarui: ${data.last_location_at ? new Date(data.last_location_at).toLocaleString('id-ID') : '-'}`;
 

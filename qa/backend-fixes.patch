@@ -1,0 +1,864 @@
+diff --git a/backend/.env.example b/backend/.env.example
+index 62c2df7..bafc7c9 100644
+--- a/backend/.env.example
++++ b/backend/.env.example
+@@ -17,3 +17,6 @@ ORS_API_KEY=
+ 
+ # Firebase Cloud Messaging (single-line JSON string)
+ FIREBASE_SERVICE_ACCOUNT_JSON=
++
++# Kunci admin untuk impor berita ke peta (kosongkan untuk mematikan route)
++ADMIN_API_KEY=
+diff --git a/backend/src/config/env.ts b/backend/src/config/env.ts
+index 6daef0d..66c096a 100644
+--- a/backend/src/config/env.ts
++++ b/backend/src/config/env.ts
+@@ -11,6 +11,8 @@ const envSchema = z.object({
+   GEMINI_MODEL: z.string().default('gemini-2.5-flash'),
+   ORS_API_KEY: z.string().optional().default(''),
+   FIREBASE_SERVICE_ACCOUNT_JSON: z.string().optional().default(''),
++  // Kunci untuk impor berita (POST /api/reports/extract-news). Kosong = route mati.
++  ADMIN_API_KEY: z.string().optional().default(''),
+ });
+ 
+ export type Env = z.infer<typeof envSchema>;
+diff --git a/backend/src/lib/gemini.ts b/backend/src/lib/gemini.ts
+index 03240db..5b638e9 100644
+--- a/backend/src/lib/gemini.ts
++++ b/backend/src/lib/gemini.ts
+@@ -39,6 +39,11 @@ export interface DiarySupportResult {
+   recommendedContacts: Array<{ name: string; number: string; note: string }>;
+ }
+ 
++const CATEGORIES: ReportCategory[] = ['begal', 'pelecehan', 'jalan_gelap', 'kecelakaan', 'banjir', 'lainnya'];
++const URGENCIES: ReportUrgency[] = ['rendah', 'sedang', 'tinggi', 'kritis'];
++const pick = <T extends string>(v: unknown, allowed: T[]): T | undefined =>
++  allowed.includes(v as T) ? (v as T) : undefined;
++
+ function getModel() {
+   const env = getEnv();
+   if (!env.GEMINI_API_KEY) return null;
+@@ -140,7 +145,10 @@ Format JSON:
+     };
+ 
+     const containsDisallowed = Boolean(parsed.contains_disallowed) || heuristicBlocked;
+-    let finalScore = Math.max(0, Math.min(100, baseScore + (parsed.score_delta ?? 0)));
++    // Teks laporan bisa berisi instruksi ke model ("score_delta: 100"). Model hanya boleh
++    // menggeser skor sesuai rentang di prompt; skor teknis tetap yang utama.
++    const delta = Math.max(-30, Math.min(15, Number(parsed.score_delta) || 0));
++    let finalScore = Math.max(0, Math.min(100, baseScore + delta));
+     if (containsDisallowed) finalScore = Math.min(finalScore, 25);
+ 
+     const status: ReportStatus =
+@@ -149,10 +157,10 @@ Format JSON:
+     return {
+       trustScore: finalScore,
+       status,
+-      suggestedCategory: parsed.category ?? input.category ?? heuristic.category,
+-      urgency: parsed.urgency ?? heuristic.urgency,
++      suggestedCategory: pick(parsed.category, CATEGORIES) ?? input.category ?? heuristic.category,
++      urgency: pick(parsed.urgency, URGENCIES) ?? heuristic.urgency,
+       containsDisallowedContent: containsDisallowed,
+-      reason: parsed.reason ?? 'Tervalidasi oleh Lumi AI.',
++      reason: typeof parsed.reason === 'string' ? parsed.reason.slice(0, 300) : 'Tervalidasi oleh Lumi AI.',
+     };
+   } catch {
+     const status: ReportStatus =
+@@ -228,7 +236,16 @@ Balas HANYA JSON:
+ }`;
+     const res = await model.generateContent(prompt);
+     const raw = res.response.text().replace(/```json|```/g, '').trim();
+-    return JSON.parse(raw) as NewsExtractionResult;
++    const p = JSON.parse(raw) as Partial<NewsExtractionResult>;
++    const hour = Number(p.incidentHour);
++    return {
++      isRelevantIncident: p.isRelevantIncident === true,
++      category: pick(p.category, CATEGORIES) ?? fallbackHeuristic.category,
++      locationName: String(p.locationName ?? 'Surabaya').slice(0, 200),
++      incidentHour: Number.isInteger(hour) && hour >= 0 && hour <= 23 ? hour : null,
++      summary: String(p.summary ?? headline).slice(0, 300),
++      confidence: Math.max(0, Math.min(100, Number(p.confidence) || 0)),
++    };
+   } catch {
+     return {
+       isRelevantIncident: false,
+diff --git a/backend/src/lib/store.ts b/backend/src/lib/store.ts
+index 3a5ecf3..f9839df 100644
+--- a/backend/src/lib/store.ts
++++ b/backend/src/lib/store.ts
+@@ -26,6 +26,7 @@ export interface MemoryProfile {
+   };
+   consent_audio_recording: boolean;
+   consent_ai_diary: boolean;
++  habit_log: Record<string, string>;
+ }
+ 
+ export interface MemoryContact {
+@@ -56,6 +57,7 @@ export interface MemorySession {
+   last_address?: string;
+   last_location_at?: string;
+   cancel_pin_hash?: string;
++  cancel_pin_attempts?: number;
+   trigger_source?: string;
+   created_at: string;
+   ended_at?: string;
+@@ -142,13 +144,34 @@ export const memoryStore = {
+         },
+         consent_audio_recording: false,
+         consent_ai_diary: false,
++        habit_log: {},
+       };
+       this.profiles.set(userId, p);
+     }
+     return p;
+   },
+ 
+-  hashPin(pin: string): string {
+-    return crypto.createHash('sha256').update(pin).digest('hex');
+-  },
++  hashPin,
++  verifyPin,
+ };
++
++/** PIN 4-12 digit mudah ditebak offline kalau hanya SHA-256, jadi pakai scrypt + salt acak. */
++export function hashPin(pin: string): string {
++  const salt = crypto.randomBytes(16).toString('hex');
++  return `scrypt:${salt}:${crypto.scryptSync(pin, salt, 32).toString('hex')}`;
++}
++
++export function verifyPin(pin: string, stored: string): boolean {
++  const parts = stored.split(':');
++  // Hash lama (SHA-256 polos) dari sesi yang dibuat sebelum perubahan ini.
++  const expected = parts.length === 3 ? parts[2] : stored;
++  const actual =
++    parts.length === 3
++      ? crypto.scryptSync(pin, parts[1], 32).toString('hex')
++      : crypto.createHash('sha256').update(pin).digest('hex');
++  const a = Buffer.from(actual, 'hex');
++  const b = Buffer.from(expected, 'hex');
++  return a.length === b.length && crypto.timingSafeEqual(a, b);
++}
++
++export const MAX_PIN_ATTEMPTS = 5;
+diff --git a/backend/src/lib/supabase.ts b/backend/src/lib/supabase.ts
+index 743fe23..84c91ea 100644
+--- a/backend/src/lib/supabase.ts
++++ b/backend/src/lib/supabase.ts
+@@ -33,6 +33,11 @@ export async function requireAuth(c: Context, next: Next) {
+   const demoUserId = c.req.header('x-demo-user-id');
+ 
+   if (!isSupabaseConfigured()) {
++    // Mode demo memori hanya untuk lokal. Di produksi, env yang hilang
++    // tidak boleh berubah jadi "siapa pun bisa jadi user mana pun".
++    if (getEnv().NODE_ENV === 'production') {
++      return c.json({ error: 'Server belum dikonfigurasi' }, 503);
++    }
+     if (demoUserId) {
+       c.set('userId', demoUserId);
+       return next();
+diff --git a/backend/src/routes/auth.ts b/backend/src/routes/auth.ts
+index 02b498b..46bcf69 100644
+--- a/backend/src/routes/auth.ts
++++ b/backend/src/routes/auth.ts
+@@ -146,8 +146,33 @@ authRoutes.delete('/account', requireAuth, async (c) => {
+   }
+ 
+   const supabase = getSupabaseAdmin();
++  // UU PDP: hapus juga rekaman & foto di storage, dan koordinat pelapor di laporan
++  // (laporan sendiri tetap ada sebagai data komunitas, tanpa jejak lokasi pelapor).
++  for (const bucket of ['lumi-evidence', 'lumi-reports']) {
++    await removeFolder(supabase, bucket, userId);
++  }
++  await supabase
++    .from('incident_reports')
++    .update({ reporter_lat: null, reporter_lng: null, image_phash: null })
++    .eq('user_id', userId);
+   await supabase.from('profiles').delete().eq('id', userId);
+   await supabase.auth.admin.deleteUser(userId).catch(() => null);
+ 
+   return c.json({ message: 'Semua data pengguna berhasil dihapus permanen.' });
+ });
++
++type Admin = ReturnType<typeof getSupabaseAdmin>;
++
++/** Hapus semua file di bawah `<prefix>/` (folder evidence bertingkat: user/sesi/file). */
++async function removeFolder(supabase: Admin, bucket: string, prefix: string, depth = 0): Promise<void> {
++  if (depth > 3) return;
++  const { data } = await supabase.storage.from(bucket).list(prefix, { limit: 1000 });
++  const files: string[] = [];
++  for (const item of data ?? []) {
++    const path = `${prefix}/${item.name}`;
++    // Item tanpa id adalah folder.
++    if (item.id) files.push(path);
++    else await removeFolder(supabase, bucket, path, depth + 1);
++  }
++  if (files.length) await supabase.storage.from(bucket).remove(files);
++}
+diff --git a/backend/src/routes/directory.ts b/backend/src/routes/directory.ts
+index db6122f..88923a3 100644
+--- a/backend/src/routes/directory.ts
++++ b/backend/src/routes/directory.ts
+@@ -18,7 +18,9 @@ directoryRoutes.get('/directory/hotlines', (c) => {
+ directoryRoutes.get('/directory/nearby', async (c) => {
+   const lat = Number(c.req.query('lat') ?? '-7.2575');
+   const lng = Number(c.req.query('lng') ?? '112.7521');
+-  const radius = Number(c.req.query('radius') ?? '5000');
++  const r = Number(c.req.query('radius') ?? '5000');
++  const radius = Number.isFinite(r) ? Math.max(500, Math.min(10_000, r)) : 5000;
++  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return c.json({ error: 'lat/lng tidak valid' }, 400);
+   const category = c.req.query('category') || null;
+ 
+   if (isSupabaseConfigured()) {
+diff --git a/backend/src/routes/evidence.ts b/backend/src/routes/evidence.ts
+index a3cba27..ca39d26 100644
+--- a/backend/src/routes/evidence.ts
++++ b/backend/src/routes/evidence.ts
+@@ -24,6 +24,8 @@ evidenceRoutes.post('/evidence/upload-url', requireAuth, zValidator('json', regi
+   const storagePath = `${userId}/${body.session_id}/${body.media_type}_${body.chunk_index}_${Date.now()}.${body.file_ext}`;
+ 
+   if (!isSupabaseConfigured()) {
++    const s = memoryStore.sessions.get(body.session_id);
++    if (!s || s.user_id !== userId) return c.json({ error: 'Sesi tidak ditemukan' }, 404);
+     const item = {
+       id: crypto.randomUUID(),
+       session_id: body.session_id,
+@@ -45,6 +47,15 @@ evidenceRoutes.post('/evidence/upload-url', requireAuth, zValidator('json', regi
+   }
+ 
+   const supabase = getSupabaseAdmin();
++  // session_id juga masuk ke path storage, jadi harus sesi milik pemanggil.
++  const { data: owned } = await supabase
++    .from('safety_sessions')
++    .select('id')
++    .eq('id', body.session_id)
++    .eq('user_id', userId)
++    .maybeSingle();
++  if (!owned) return c.json({ error: 'Sesi tidak ditemukan' }, 404);
++
+   const { data: signed, error: signErr } = await supabase.storage
+     .from('lumi-evidence')
+     .createSignedUploadUrl(storagePath);
+@@ -101,6 +112,7 @@ evidenceRoutes.get('/evidence/export/:sessionId', requireAuth, async (c) => {
+     .from('evidence_recordings')
+     .select('*')
+     .eq('session_id', sessionId)
++    .eq('user_id', userId)
+     .order('chunk_index', { ascending: true });
+ 
+   const { data: points } = await supabase
+diff --git a/backend/src/routes/gamification.ts b/backend/src/routes/gamification.ts
+index 0702254..d084549 100644
+--- a/backend/src/routes/gamification.ts
++++ b/backend/src/routes/gamification.ts
+@@ -15,11 +15,34 @@ const habitSchema = z.object({
+ 
+ const characterSchema = z.object({
+   name: z.string().min(1).max(20),
+-  shape: z.enum(['round_lantern', 'tall_lantern', 'star_lantern', 'surabaya_shark_buddy']),
++  shape: z.enum(['round_lantern', 'tall_lantern', 'star_lantern', 'surabaya_shark_buddy', 'cloud_buddy']),
+   color: z.string().regex(/^#[0-9A-Fa-f]{6}$/),
+-  accessories: z.array(z.string()).max(5).optional(),
++  accessories: z.array(z.string().max(40)).max(4).optional(),
+ });
+ 
++/** Katalog aksesori (sama dengan ACCESSORIES di app). Satu per slot, terbuka sesuai streak. */
++const ACCESSORY_CATALOG: Record<string, { slot: string; minStreak: number }> = {
++  bow_ribbon: { slot: 'head', minStreak: 0 },
++  leaf_sprout: { slot: 'head', minStreak: 0 },
++  hat_beret: { slot: 'head', minStreak: 7 },
++  glasses_round: { slot: 'face', minStreak: 5 },
++  scarf_pastel: { slot: 'neck', minStreak: 3 },
++  aura_firefly: { slot: 'aura', minStreak: 14 },
++};
++
++/** Validasi di server: klien bisa memanggil API langsung, jadi kunci streak tidak boleh hanya di UI. */
++export function checkAccessories(ids: string[], streak: number): string | null {
++  const slots = new Set<string>();
++  for (const id of ids) {
++    const item = ACCESSORY_CATALOG[id];
++    if (!item) return `Aksesori tidak dikenal: ${id}`;
++    if (streak < item.minStreak) return `Aksesori terbuka setelah streak ${item.minStreak} hari.`;
++    if (slots.has(item.slot)) return 'Hanya satu aksesori per bagian.';
++    slots.add(item.slot);
++  }
++  return null;
++}
++
+ const ACTION_POINTS: Record<string, number> = {
+   cek_rute: 10,
+   pulang_aman_selesai: 20,
+@@ -39,10 +62,13 @@ gamificationRoutes.post('/gamification/habit', requireAuth, zValidator('json', h
+   const userId = c.get('userId');
+   const body = c.req.valid('json');
+   const today = new Date().toISOString().slice(0, 10);
+-  const earned = ACTION_POINTS[body.action] ?? 10;
++  const base = ACTION_POINTS[body.action] ?? 10;
+ 
+   if (!isSupabaseConfigured()) {
+     const prof = memoryStore.getOrCreateProfile(userId);
++    // Batas harian (dokumen fitur): tiap jenis kebiasaan memberi poin sekali per hari.
++    const earned = prof.habit_log[body.action] === today ? 0 : base;
++    prof.habit_log[body.action] = today;
+     if (prof.streak_last_date !== today) {
+       prof.streak_count += 1;
+       prof.streak_last_date = today;
+@@ -62,6 +88,9 @@ gamificationRoutes.post('/gamification/habit', requireAuth, zValidator('json', h
+   const { data: prof } = await supabase.from('profiles').select('*').eq('id', userId).single();
+   if (!prof) return c.json({ error: 'Profil belum ada, jalankan onboarding dulu' }, 404);
+ 
++  const habitLog = ((prof.habit_log as Record<string, string> | null) ?? {});
++  const earned = habitLog[body.action] === today ? 0 : base;
++  habitLog[body.action] = today;
+   const newStreak = prof.streak_last_date === today ? (prof.streak_count as number) : (prof.streak_count as number) + 1;
+   const newPoints = (prof.points as number) + earned;
+   const charCfg = (prof.character_config as Record<string, unknown>) ?? {};
+@@ -75,6 +104,7 @@ gamificationRoutes.post('/gamification/habit', requireAuth, zValidator('json', h
+       streak_freeze_used_at: body.use_streak_holiday ? today : prof.streak_freeze_used_at,
+       points: newPoints,
+       character_config: charCfg,
++      habit_log: habitLog,
+     })
+     .eq('id', userId);
+ 
+@@ -91,26 +121,32 @@ gamificationRoutes.put('/gamification/character', requireAuth, zValidator('json'
+   const userId = c.get('userId');
+   const body = c.req.valid('json');
+ 
++  const accessories = body.accessories ?? [];
++
+   if (!isSupabaseConfigured()) {
+     const prof = memoryStore.getOrCreateProfile(userId);
++    const bad = checkAccessories(accessories, prof.streak_count);
++    if (bad) return c.json({ error: bad }, 400);
+     prof.character_config = {
+       ...prof.character_config,
+       name: body.name,
+       shape: body.shape,
+       color: body.color,
+-      accessories: body.accessories ?? prof.character_config.accessories,
++      accessories,
+     };
+     return c.json({ character_config: prof.character_config });
+   }
+ 
+   const supabase = getSupabaseAdmin();
+-  const { data: prof } = await supabase.from('profiles').select('character_config').eq('id', userId).single();
++  const { data: prof } = await supabase.from('profiles').select('character_config, streak_count').eq('id', userId).single();
++  const bad = checkAccessories(accessories, (prof?.streak_count as number) ?? 0);
++  if (bad) return c.json({ error: bad }, 400);
+   const updated = {
+     ...((prof?.character_config as Record<string, unknown>) ?? {}),
+     name: body.name,
+     shape: body.shape,
+     color: body.color,
+-    accessories: body.accessories ?? [],
++    accessories,
+   };
+   await supabase.from('profiles').update({ character_config: updated }).eq('id', userId);
+   return c.json({ character_config: updated });
+diff --git a/backend/src/routes/reports.ts b/backend/src/routes/reports.ts
+index 6c42513..240af16 100644
+--- a/backend/src/routes/reports.ts
++++ b/backend/src/routes/reports.ts
+@@ -3,6 +3,7 @@ import { z } from 'zod';
+ import { zValidator } from '@hono/zod-validator';
+ import crypto from 'node:crypto';
+ import { isSupabaseConfigured } from '../config/env.js';
++import { getEnv } from '../config/env.js';
+ import { getSupabaseAdmin, requireAuth } from '../lib/supabase.js';
+ import { validateReportWithAI, extractNewsIncidentWithAI } from '../lib/gemini.js';
+ import { memoryStore } from '../lib/store.js';
+@@ -37,6 +38,17 @@ const newsExtractSchema = z.object({
+   lng: z.number().min(-180).max(180).optional(),
+ });
+ 
++const photoUploadSchema = z.object({ file_ext: z.enum(['jpg', 'png']).default('jpg') });
++
++/** Path foto hanya sah kalau berada di folder milik pelapor sendiri. */
++const ownPhotoPath = (userId: string, path: string) =>
++  path.startsWith(`${userId}/`) && /^[A-Za-z0-9_-]+\/[A-Za-z0-9-]+\.(jpg|png)$/.test(path);
++
++const clampRadius = (v: string | undefined, def: number) => {
++  const n = Number(v ?? def);
++  return Number.isFinite(n) ? Math.max(100, Math.min(10_000, n)) : def;
++};
++
+ function approxDistanceMeters(lat1: number, lng1: number, lat2: number, lng2: number): number {
+   const R = 6371000;
+   const toRad = (d: number) => (d * Math.PI) / 180;
+@@ -48,12 +60,42 @@ function approxDistanceMeters(lat1: number, lng1: number, lat2: number, lng2: nu
+   return Math.round(2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
+ }
+ 
++// POST /api/reports/photo-upload-url - Signed upload ke bucket privat lumi-reports (foto kamera langsung)
++reportRoutes.post('/reports/photo-upload-url', requireAuth, zValidator('json', photoUploadSchema), async (c) => {
++  const userId = c.get('userId');
++  const { file_ext } = c.req.valid('json');
++  const storagePath = `${userId}/${crypto.randomUUID()}.${file_ext}`;
++
++  if (!isSupabaseConfigured()) {
++    return c.json({ storage_path: storagePath, signed_upload_url: `https://mock-storage.local/upload/${storagePath}` }, 201);
++  }
++  const { data, error } = await getSupabaseAdmin().storage.from('lumi-reports').createSignedUploadUrl(storagePath);
++  if (error) return c.json({ error: error.message }, 500);
++  return c.json({ storage_path: storagePath, signed_upload_url: data.signedUrl, token: data.token }, 201);
++});
++
+ // POST /api/reports - Create report with AI trust score & auto-categorization
+ reportRoutes.post('/reports', requireAuth, zValidator('json', createReportSchema), async (c) => {
+   const userId = c.get('userId');
+   const body = c.req.valid('json');
+   const distanceMeters = approxDistanceMeters(body.lat, body.lng, body.reporter_lat, body.reporter_lng);
+ 
++  // "Foto kamera" menaikkan skor, jadi tidak boleh sekadar klaim klien:
++  // harus ada path foto milik pelapor (dan di Supabase, filenya benar-benar ada).
++  let hasCameraPhoto = false;
++  if (body.photo_storage_path) {
++    if (!ownPhotoPath(userId, body.photo_storage_path)) {
++      return c.json({ error: 'Foto laporan tidak valid' }, 400);
++    }
++    hasCameraPhoto = true;
++    if (isSupabaseConfigured()) {
++      const [folder, file] = body.photo_storage_path.split('/');
++      const { data: found } = await getSupabaseAdmin().storage.from('lumi-reports').list(folder, { search: file, limit: 1 });
++      hasCameraPhoto = (found ?? []).some((f) => f.name === file);
++      if (!hasCameraPhoto) return c.json({ error: 'Foto laporan belum terunggah' }, 400);
++    }
++  }
++
+   let reputation = 50;
+   if (!isSupabaseConfigured()) {
+     reputation = memoryStore.getOrCreateProfile(userId).reputation_score;
+@@ -67,7 +109,7 @@ reportRoutes.post('/reports', requireAuth, zValidator('json', createReportSchema
+     description: body.description,
+     category: body.category,
+     distanceMeters,
+-    hasCameraPhoto: body.has_camera_photo,
++    hasCameraPhoto,
+     isFromGallery: body.is_from_gallery,
+     reporterReputation: reputation,
+     isDuplicateHash: false,
+@@ -145,7 +187,8 @@ reportRoutes.post('/reports', requireAuth, zValidator('json', createReportSchema
+ reportRoutes.get('/reports/nearby', async (c) => {
+   const lat = Number(c.req.query('lat') ?? '-7.2575'); // Surabaya default
+   const lng = Number(c.req.query('lng') ?? '112.7521');
+-  const radius = Number(c.req.query('radius') ?? '3000');
++  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return c.json({ error: 'lat/lng tidak valid' }, 400);
++  const radius = clampRadius(c.req.query('radius'), 3000);
+   const category = c.req.query('category') || null;
+   const timeFilter = (c.req.query('time') as 'all' | 'day' | 'night') || 'all';
+ 
+@@ -208,7 +251,14 @@ reportRoutes.post('/reports/:id/react', requireAuth, zValidator('json', reaction
+ });
+ 
+ // POST /api/reports/extract-news - "Berita lokal menjadi titik di peta"
+-reportRoutes.post('/reports/extract-news', requireAuth, zValidator('json', newsExtractSchema), async (c) => {
++// Hanya admin: tanpa ini user anonim mana pun bisa menaruh titik "terverifikasi" di mana saja.
++reportRoutes.post('/reports/extract-news', zValidator('json', newsExtractSchema), async (c) => {
++  const { ADMIN_API_KEY } = getEnv();
++  const given = Buffer.from(c.req.header('x-admin-key') ?? '');
++  const expected = Buffer.from(ADMIN_API_KEY);
++  if (!ADMIN_API_KEY || given.length !== expected.length || !crypto.timingSafeEqual(given, expected)) {
++    return c.json({ error: 'Forbidden' }, 403);
++  }
+   const body = c.req.valid('json');
+   const extracted = await extractNewsIncidentWithAI(body.headline, body.snippet);
+ 
+diff --git a/backend/src/routes/routesSafety.ts b/backend/src/routes/routesSafety.ts
+index f0c22bd..f0445b9 100644
+--- a/backend/src/routes/routesSafety.ts
++++ b/backend/src/routes/routesSafety.ts
+@@ -2,7 +2,7 @@ import { Hono } from 'hono';
+ import { z } from 'zod';
+ import { zValidator } from '@hono/zod-validator';
+ import { isSupabaseConfigured } from '../config/env.js';
+-import { getSupabaseAdmin } from '../lib/supabase.js';
++import { getSupabaseAdmin, requireAuth } from '../lib/supabase.js';
+ import { calculateRouteSafetyScore, fetchRouteAlternatives, type RouteCandidate } from '../lib/routing.js';
+ import { memoryStore } from '../lib/store.js';
+ 
+@@ -25,7 +25,7 @@ function pointNearPolyline(
+ }
+ 
+ // POST /api/routes/check - "Cek Rute": compare Tercepat vs Teraman with clear explanation
+-routesSafetyRoutes.post('/routes/check', zValidator('json', checkRouteSchema), async (c) => {
++routesSafetyRoutes.post('/routes/check', requireAuth, zValidator('json', checkRouteSchema), async (c) => {
+   const { start_lat, start_lng, end_lat, end_lng } = c.req.valid('json');
+   const rawRoutes = await fetchRouteAlternatives(start_lat, start_lng, end_lat, end_lng);
+ 
+diff --git a/backend/src/routes/sessions.ts b/backend/src/routes/sessions.ts
+index 89da10a..dd18502 100644
+--- a/backend/src/routes/sessions.ts
++++ b/backend/src/routes/sessions.ts
+@@ -5,7 +5,7 @@ import crypto from 'node:crypto';
+ import { getEnv, isSupabaseConfigured } from '../config/env.js';
+ import { getSupabaseAdmin, requireAuth } from '../lib/supabase.js';
+ import { sendPushNotification } from '../lib/fcm.js';
+-import { memoryStore } from '../lib/store.js';
++import { memoryStore, verifyPin, MAX_PIN_ATTEMPTS } from '../lib/store.js';
+ 
+ type EnvVars = { Variables: { userId: string } };
+ export const sessionRoutes = new Hono<EnvVars>();
+@@ -37,9 +37,21 @@ const cancelSchema = z.object({
+   is_false_alarm: z.boolean().default(false),
+ });
+ 
+-function buildShareUrl(shareToken: string): string {
++/**
++ * Link pantau untuk kontak. `api` memberi tahu halaman web-link ke backend
++ * mana harus bertanya (sebelumnya halaman selalu jatuh ke localhost:3000).
++ */
++function buildShareUrl(shareToken: string, apiOrigin: string): string {
+   const { WEB_LINK_BASE_URL } = getEnv();
+-  return `${WEB_LINK_BASE_URL.replace(/\/$/, '')}/?token=${shareToken}`;
++  return `${WEB_LINK_BASE_URL.replace(/\/$/, '')}/?token=${shareToken}&api=${encodeURIComponent(apiOrigin)}`;
++}
++
++const originOf = (url: string) => new URL(url).origin;
++
++/** Hash PIN dan hitungan percobaan tidak pernah dikirim ke klien. */
++function publicSession<T extends { cancel_pin_hash?: unknown; cancel_pin_attempts?: unknown }>(s: T) {
++  const { cancel_pin_hash: _h, cancel_pin_attempts: _a, ...rest } = s;
++  return rest;
+ }
+ 
+ async function notifyContacts(userId: string, title: string, body: string, shareUrl: string) {
+@@ -95,11 +107,11 @@ sessionRoutes.post('/sessions/start', requireAuth, zValidator('json', startSessi
+       created_at: now.toISOString(),
+     };
+     memoryStore.sessions.set(session.id, session);
+-    const shareUrl = buildShareUrl(shareToken);
++    const shareUrl = buildShareUrl(shareToken, originOf(c.req.url));
+     if (initialStatus === 'sos_triggered') {
+       await notifyContacts(userId, 'DARURAT: SOS Lumi Aktif', `Butuh bantuan di ${body.address ?? `${body.lat}, ${body.lng}`}`, shareUrl);
+     }
+-    return c.json({ session, share_url: shareUrl }, 201);
++    return c.json({ session: publicSession(session), share_url: shareUrl }, 201);
+   }
+ 
+   const supabase = getSupabaseAdmin();
+@@ -129,12 +141,12 @@ sessionRoutes.post('/sessions/start', requireAuth, zValidator('json', startSessi
+ 
+   if (error) return c.json({ error: error.message }, 500);
+ 
+-  const shareUrl = buildShareUrl(session.share_token as string);
++  const shareUrl = buildShareUrl(session.share_token as string, originOf(c.req.url));
+   if (initialStatus === 'sos_triggered') {
+     await notifyContacts(userId, 'DARURAT: SOS Lumi Aktif', `Butuh bantuan di ${body.address ?? `${body.lat}, ${body.lng}`}`, shareUrl);
+   }
+ 
+-  return c.json({ session, share_url: shareUrl }, 201);
++  return c.json({ session: publicSession(session), share_url: shareUrl }, 201);
+ });
+ 
+ // POST /api/sessions/:id/location - Live location heartbeat
+@@ -155,6 +167,15 @@ sessionRoutes.post('/sessions/:id/location', requireAuth, zValidator('json', loc
+   }
+ 
+   const supabase = getSupabaseAdmin();
++  // Cek kepemilikan dulu: tanpa ini user lain bisa menyisipkan titik palsu ke jejak lokasi korban.
++  const { data: owned } = await supabase
++    .from('safety_sessions')
++    .select('id')
++    .eq('id', sessionId)
++    .eq('user_id', userId)
++    .maybeSingle();
++  if (!owned) return c.json({ error: 'Sesi tidak ditemukan' }, 404);
++
+   await supabase.from('location_points').insert({
+     session_id: sessionId,
+     user_id: userId,
+@@ -209,7 +230,8 @@ sessionRoutes.post('/sessions/:id/checkin', requireAuth, async (c) => {
+   await supabase
+     .from('safety_sessions')
+     .update({ last_check_in_at: now.toISOString(), next_check_in_at: nextCheckIn })
+-    .eq('id', sessionId);
++    .eq('id', sessionId)
++    .eq('user_id', userId);
+ 
+   return c.json({ ok: true, next_check_in_at: nextCheckIn });
+ });
+@@ -225,7 +247,7 @@ sessionRoutes.post('/sessions/:id/trigger-sos', requireAuth, async (c) => {
+     if (!s || s.user_id !== userId) return c.json({ error: 'Sesi tidak ditemukan' }, 404);
+     s.status = 'sos_triggered';
+     s.trigger_source = trigger_source;
+-    const shareUrl = buildShareUrl(s.share_token);
++    const shareUrl = buildShareUrl(s.share_token, originOf(c.req.url));
+     await notifyContacts(userId, 'DARURAT: SOS Lumi Aktif', `Pemicu: ${trigger_source}. Lokasi: ${s.last_lat}, ${s.last_lng}`, shareUrl);
+     return c.json({ status: 'sos_triggered', share_url: shareUrl });
+   }
+@@ -240,7 +262,7 @@ sessionRoutes.post('/sessions/:id/trigger-sos', requireAuth, async (c) => {
+     .single();
+ 
+   if (error || !session) return c.json({ error: 'Sesi tidak ditemukan' }, 404);
+-  const shareUrl = buildShareUrl(session.share_token as string);
++  const shareUrl = buildShareUrl(session.share_token as string, originOf(c.req.url));
+   await notifyContacts(
+     userId,
+     'DARURAT: SOS Lumi Aktif',
+@@ -262,14 +284,18 @@ sessionRoutes.post('/sessions/:id/complete', requireAuth, zValidator('json', can
+     const s = memoryStore.sessions.get(sessionId);
+     if (!s || s.user_id !== userId) return c.json({ error: 'Sesi tidak ditemukan' }, 404);
+     if (s.mode === 'tahan_freeze' && s.cancel_pin_hash) {
+-      if (!body.pin || memoryStore.hashPin(body.pin) !== s.cancel_pin_hash) {
++      if ((s.cancel_pin_attempts ?? 0) >= MAX_PIN_ATTEMPTS) {
++        return c.json({ error: 'Terlalu banyak PIN salah. SOS tetap aktif.' }, 429);
++      }
++      if (!body.pin || !verifyPin(body.pin, s.cancel_pin_hash)) {
++        s.cancel_pin_attempts = (s.cancel_pin_attempts ?? 0) + 1;
+         return c.json({ error: 'PIN pembatalan salah (Mode Tahan-Freeze).' }, 403);
+       }
+     }
+     s.status = newStatus;
+     s.ended_at = now;
+     if (body.is_false_alarm) {
+-      await notifyContacts(userId, 'Info Lumi: Tadi Salah Pencet', 'Pengguna mengonfirmasi kondisi aman.', buildShareUrl(s.share_token));
++      await notifyContacts(userId, 'Info Lumi: Tadi Salah Pencet', 'Pengguna mengonfirmasi kondisi aman.', buildShareUrl(s.share_token, originOf(c.req.url)));
+     }
+     return c.json({ status: newStatus, ended_at: now });
+   }
+@@ -284,7 +310,17 @@ sessionRoutes.post('/sessions/:id/complete', requireAuth, zValidator('json', can
+ 
+   if (!existing) return c.json({ error: 'Sesi tidak ditemukan' }, 404);
+   if (existing.mode === 'tahan_freeze' && existing.cancel_pin_hash) {
+-    if (!body.pin || memoryStore.hashPin(body.pin) !== existing.cancel_pin_hash) {
++    // Batas percobaan di DB (bukan memori) karena Vercel serverless tidak berbagi memori.
++    const attempts = (existing.cancel_pin_attempts as number | null) ?? 0;
++    if (attempts >= MAX_PIN_ATTEMPTS) {
++      return c.json({ error: 'Terlalu banyak PIN salah. SOS tetap aktif.' }, 429);
++    }
++    if (!body.pin || !verifyPin(body.pin, existing.cancel_pin_hash as string)) {
++      await supabase
++        .from('safety_sessions')
++        .update({ cancel_pin_attempts: attempts + 1 })
++        .eq('id', sessionId)
++        .eq('user_id', userId);
+       return c.json({ error: 'PIN pembatalan salah (Mode Tahan-Freeze).' }, 403);
+     }
+   }
+@@ -292,14 +328,15 @@ sessionRoutes.post('/sessions/:id/complete', requireAuth, zValidator('json', can
+   await supabase
+     .from('safety_sessions')
+     .update({ status: newStatus, ended_at: now })
+-    .eq('id', sessionId);
++    .eq('id', sessionId)
++    .eq('user_id', userId);
+ 
+   if (body.is_false_alarm) {
+     await notifyContacts(
+       userId,
+       'Info Lumi: Tadi Salah Pencet',
+       'Pengguna mengonfirmasi kondisi aman.',
+-      buildShareUrl(existing.share_token as string)
++      buildShareUrl(existing.share_token as string, originOf(c.req.url))
+     );
+   }
+   return c.json({ status: newStatus, ended_at: now });
+@@ -313,12 +350,13 @@ sessionRoutes.get('/share/:token', async (c) => {
+     const s = Array.from(memoryStore.sessions.values()).find((x) => x.share_token === token);
+     if (!s) return c.json({ error: 'Link tidak valid atau sudah kedaluwarsa' }, 404);
+     const ev = memoryStore.evidence.get(s.id) ?? [];
++    const live = s.status === 'active' || s.status === 'sos_triggered';
+     return c.json({
+       mode: s.mode,
+       status: s.status,
+-      last_lat: s.last_lat,
+-      last_lng: s.last_lng,
+-      last_address: s.last_address,
++      last_lat: live ? s.last_lat : null,
++      last_lng: live ? s.last_lng : null,
++      last_address: live ? s.last_address : null,
+       last_location_at: s.last_location_at,
+       destination_name: s.destination_name,
+       evidence_chunks_count: ev.length,
+@@ -340,8 +378,14 @@ sessionRoutes.get('/share/:token', async (c) => {
+     .select('id', { count: 'exact', head: true })
+     .eq('session_id', session.id);
+ 
++  // Setelah selesai, link tidak lagi membocorkan lokasi; id sesi tidak pernah dikirim.
++  const { id: _id, ...publicSession } = session;
++  const live = session.status === 'active' || session.status === 'sos_triggered';
+   return c.json({
+-    ...session,
++    ...publicSession,
++    last_lat: live ? session.last_lat : null,
++    last_lng: live ? session.last_lng : null,
++    last_address: live ? session.last_address : null,
+     evidence_chunks_count: count ?? 0,
+     disclaimer: 'Lumi membantu memanggil bantuan. Untuk darurat segera hubungi 112.',
+   });
+diff --git a/backend/tests/api.test.ts b/backend/tests/api.test.ts
+index e41a4c6..f229ad9 100644
+--- a/backend/tests/api.test.ts
++++ b/backend/tests/api.test.ts
+@@ -1,6 +1,7 @@
+ import test from 'node:test';
+ import assert from 'node:assert/strict';
+ import { createApp } from '../src/app.js';
++import { hashPin, verifyPin } from '../src/lib/store.js';
+ 
+ const app = createApp();
+ const headers = {
+@@ -120,8 +121,7 @@ test('Reports: AI trust score, harassment photo privacy, and perpetrator filter'
+       lng: 112.7521,
+       reporter_lat: -7.2576,
+       reporter_lng: 112.7522,
+-      has_camera_photo: true,
+-      photo_storage_path: 'should/be/hidden.jpg',
++      photo_storage_path: 'test-user-lumi-1/0b5d2c1e-photo.jpg',
+     }),
+   });
+   assert.equal(validRes.status, 201);
+@@ -156,3 +156,126 @@ test('Directory hotlines & Wellness crisis detection', async () => {
+   assert.equal(crisis.isCrisis, true);
+   assert.ok(crisis.recommendedContacts.length > 0);
+ });
++
++// ---------------------------------------------------------------------------
++// Regresi keamanan (QA integrasi FE-BE)
++// ---------------------------------------------------------------------------
++const otherUser = { 'Content-Type': 'application/json', 'x-demo-user-id': 'attacker-9' };
++
++async function startFreeze(pin = '2468') {
++  const res = await app.request('/api/sessions/start', {
++    method: 'POST',
++    headers,
++    body: JSON.stringify({ mode: 'tahan_freeze', cancel_pin: pin, lat: -7.28, lng: 112.79, check_in_interval_minutes: 5 }),
++  });
++  assert.equal(res.status, 201);
++  return (await res.json()) as { session: { id: string; share_token: string; cancel_pin_hash?: string }; share_url: string };
++}
++
++test('Share URL tells the web-link page which backend to call', async () => {
++  const { share_url } = await startFreeze();
++  assert.match(share_url, /[?&]api=http%3A%2F%2Flocalhost/);
++});
++
++test('PIN is salted (not plain SHA-256) and locks after 5 wrong tries', async () => {
++  const { session } = await startFreeze('1357');
++  assert.equal(session.cancel_pin_hash, undefined); // hash tidak bocor ke klien
++  const h = hashPin('1357');
++  assert.ok(h.startsWith('scrypt:') && verifyPin('1357', h) && !verifyPin('1358', h));
++  for (let i = 0; i < 5; i++) {
++    const r = await app.request(`/api/sessions/${session.id}/complete`, { method: 'POST', headers, body: JSON.stringify({ pin: `000${i}` }) });
++    assert.equal(r.status, 403);
++  }
++  const locked = await app.request(`/api/sessions/${session.id}/complete`, { method: 'POST', headers, body: JSON.stringify({ pin: '1357' }) });
++  assert.equal(locked.status, 429);
++});
++
++test('Another user cannot attach evidence or locations to my session', async () => {
++  const { session } = await startFreeze();
++  const ev = await app.request('/api/evidence/upload-url', {
++    method: 'POST',
++    headers: otherUser,
++    body: JSON.stringify({ session_id: session.id, chunk_index: 0, duration_sec: 10 }),
++  });
++  assert.equal(ev.status, 404);
++  const loc = await app.request(`/api/sessions/${session.id}/location`, {
++    method: 'POST',
++    headers: otherUser,
++    body: JSON.stringify({ lat: 0, lng: 0 }),
++  });
++  assert.equal(loc.status, 404);
++});
++
++test('Share link stops exposing location once the trip is over', async () => {
++  const start = await app.request('/api/sessions/start', {
++    method: 'POST',
++    headers,
++    body: JSON.stringify({ mode: 'pulang_aman', lat: -7.28, lng: 112.79, expected_arrival_minutes: 30 }),
++  });
++  const { session } = (await start.json()) as { session: { id: string; share_token: string } };
++  const live = (await (await app.request(`/api/share/${session.share_token}`)).json()) as { last_lat: number | null; id?: string };
++  assert.equal(live.last_lat, -7.28);
++  assert.equal(live.id, undefined);
++  await app.request(`/api/sessions/${session.id}/complete`, { method: 'POST', headers, body: JSON.stringify({}) });
++  const ended = (await (await app.request(`/api/share/${session.share_token}`)).json()) as { last_lat: number | null };
++  assert.equal(ended.last_lat, null);
++});
++
++test('Camera bonus needs an owned photo path; news import needs admin key', async () => {
++  const forged = await app.request('/api/reports', {
++    method: 'POST',
++    headers,
++    body: JSON.stringify({
++      description: 'Lampu jalan mati di gang sempit.',
++      lat: -7.28, lng: 112.79, reporter_lat: -7.28, reporter_lng: 112.79,
++      photo_storage_path: 'someone-else/abc.jpg',
++    }),
++  });
++  assert.equal(forged.status, 400);
++
++  const up = await app.request('/api/reports/photo-upload-url', { method: 'POST', headers, body: JSON.stringify({}) });
++  assert.equal(up.status, 201);
++  const { storage_path } = (await up.json()) as { storage_path: string };
++  assert.ok(storage_path.startsWith('test-user-lumi-1/'));
++
++  const news = await app.request('/api/reports/extract-news', {
++    method: 'POST',
++    headers,
++    body: JSON.stringify({ headline: 'Begal di Jalan Raya', snippet: 'Terjadi begal malam hari', source_url: 'https://example.com/x' }),
++  });
++  assert.equal(news.status, 403);
++});
++
++test('Safe-habit points are capped per action per day', async () => {
++  const h = { 'Content-Type': 'application/json', 'x-demo-user-id': 'habit-user' };
++  const first = (await (await app.request('/api/gamification/habit', { method: 'POST', headers: h, body: JSON.stringify({ action: 'cek_rute' }) })).json()) as { points: number };
++  const second = (await (await app.request('/api/gamification/habit', { method: 'POST', headers: h, body: JSON.stringify({ action: 'cek_rute' }) })).json()) as { points: number };
++  assert.equal(first.points, 10);
++  assert.equal(second.points, 10);
++});
++
++test('Production refuses the demo header when Supabase env is missing', async () => {
++  const prev = process.env.NODE_ENV;
++  process.env.NODE_ENV = 'production';
++  try {
++    const r = await app.request('/api/profile', { headers: { 'x-demo-user-id': 'anyone' } });
++    assert.equal(r.status, 503);
++  } finally {
++    // Kembalikan persis: assign undefined akan menjadi string "undefined".
++    if (prev === undefined) delete process.env.NODE_ENV;
++    else process.env.NODE_ENV = prev;
++  }
++});
++
++test('Character: new shape accepted; locked or duplicate-slot accessories rejected server-side', async () => {
++  const h = { 'Content-Type': 'application/json', 'x-demo-user-id': 'avatar-user' };
++  const put = (body: unknown) => app.request('/api/gamification/character', { method: 'PUT', headers: h, body: JSON.stringify(body) });
++  const ok = await put({ name: 'Awan', shape: 'cloud_buddy', color: '#EEEBFB', accessories: ['bow_ribbon'] });
++  assert.equal(ok.status, 200);
++  const saved = (await ok.json()) as { character_config: { shape: string; accessories: string[] } };
++  assert.equal(saved.character_config.shape, 'cloud_buddy');
++  assert.deepEqual(saved.character_config.accessories, ['bow_ribbon']);
++  assert.equal((await put({ name: 'A', shape: 'round_lantern', color: '#FFE08A', accessories: ['aura_firefly'] })).status, 400); // streak 0
++  assert.equal((await put({ name: 'A', shape: 'round_lantern', color: '#FFE08A', accessories: ['bow_ribbon', 'leaf_sprout'] })).status, 400);
++  assert.equal((await put({ name: 'A', shape: 'round_lantern', color: '#FFE08A', accessories: ['crown_admin'] })).status, 400);
++});
+diff --git a/web-link/index.html b/web-link/index.html
+index d6509ac..961e479 100644
+--- a/web-link/index.html
++++ b/web-link/index.html
+@@ -35,7 +35,9 @@
+   <script>
+     const params = new URLSearchParams(window.location.search);
+     const token = params.get('token');
+-    const apiBase = params.get('api') || 'http://localhost:3000';
++    // Backend menyertakan ?api=<origin backend> di link. Hanya http(s) yang diterima.
++    const apiParam = params.get('api') || '';
++    const apiBase = /^https?:\/\/[^/]+$/.test(apiParam) ? apiParam : 'http://localhost:3000';
+ 
+     const map = L.map('map').setView([-7.2575, 112.7521], 14);
+     L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+@@ -69,7 +71,9 @@
+         }
+ 
+         document.getElementById('details').textContent =
+-          `Alamat terakhir: ${data.last_address || `${data.last_lat}, ${data.last_lng}`} · Bukti audio tersimpan: ${data.evidence_chunks_count || 0} klip.`;
++          data.last_lat == null
++            ? `Lokasi tidak lagi dibagikan. Bukti audio tersimpan: ${data.evidence_chunks_count || 0} klip.`
++            : `Alamat terakhir: ${data.last_address || `${data.last_lat}, ${data.last_lng}`} · Bukti audio tersimpan: ${data.evidence_chunks_count || 0} klip.`;
+         document.getElementById('updated').textContent =
+           `Diperbarui: ${data.last_location_at ? new Date(data.last_location_at).toLocaleString('id-ID') : '-'}`;
+ 

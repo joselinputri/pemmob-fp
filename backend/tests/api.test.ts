@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../src/app.js';
+import { hashPin, verifyPin } from '../src/lib/store.js';
 
 const app = createApp();
 const headers = {
@@ -120,8 +121,7 @@ test('Reports: AI trust score, harassment photo privacy, and perpetrator filter'
       lng: 112.7521,
       reporter_lat: -7.2576,
       reporter_lng: 112.7522,
-      has_camera_photo: true,
-      photo_storage_path: 'should/be/hidden.jpg',
+      photo_storage_path: 'test-user-lumi-1/0b5d2c1e-photo.jpg',
     }),
   });
   assert.equal(validRes.status, 201);
@@ -155,4 +155,127 @@ test('Directory hotlines & Wellness crisis detection', async () => {
   const crisis = (await crisisRes.json()) as { isCrisis: boolean; recommendedContacts: unknown[] };
   assert.equal(crisis.isCrisis, true);
   assert.ok(crisis.recommendedContacts.length > 0);
+});
+
+// ---------------------------------------------------------------------------
+// Regresi keamanan (QA integrasi FE-BE)
+// ---------------------------------------------------------------------------
+const otherUser = { 'Content-Type': 'application/json', 'x-demo-user-id': 'attacker-9' };
+
+async function startFreeze(pin = '2468') {
+  const res = await app.request('/api/sessions/start', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ mode: 'tahan_freeze', cancel_pin: pin, lat: -7.28, lng: 112.79, check_in_interval_minutes: 5 }),
+  });
+  assert.equal(res.status, 201);
+  return (await res.json()) as { session: { id: string; share_token: string; cancel_pin_hash?: string }; share_url: string };
+}
+
+test('Share URL tells the web-link page which backend to call', async () => {
+  const { share_url } = await startFreeze();
+  assert.match(share_url, /[?&]api=http%3A%2F%2Flocalhost/);
+});
+
+test('PIN is salted (not plain SHA-256) and locks after 5 wrong tries', async () => {
+  const { session } = await startFreeze('1357');
+  assert.equal(session.cancel_pin_hash, undefined); // hash tidak bocor ke klien
+  const h = hashPin('1357');
+  assert.ok(h.startsWith('scrypt:') && verifyPin('1357', h) && !verifyPin('1358', h));
+  for (let i = 0; i < 5; i++) {
+    const r = await app.request(`/api/sessions/${session.id}/complete`, { method: 'POST', headers, body: JSON.stringify({ pin: `000${i}` }) });
+    assert.equal(r.status, 403);
+  }
+  const locked = await app.request(`/api/sessions/${session.id}/complete`, { method: 'POST', headers, body: JSON.stringify({ pin: '1357' }) });
+  assert.equal(locked.status, 429);
+});
+
+test('Another user cannot attach evidence or locations to my session', async () => {
+  const { session } = await startFreeze();
+  const ev = await app.request('/api/evidence/upload-url', {
+    method: 'POST',
+    headers: otherUser,
+    body: JSON.stringify({ session_id: session.id, chunk_index: 0, duration_sec: 10 }),
+  });
+  assert.equal(ev.status, 404);
+  const loc = await app.request(`/api/sessions/${session.id}/location`, {
+    method: 'POST',
+    headers: otherUser,
+    body: JSON.stringify({ lat: 0, lng: 0 }),
+  });
+  assert.equal(loc.status, 404);
+});
+
+test('Share link stops exposing location once the trip is over', async () => {
+  const start = await app.request('/api/sessions/start', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ mode: 'pulang_aman', lat: -7.28, lng: 112.79, expected_arrival_minutes: 30 }),
+  });
+  const { session } = (await start.json()) as { session: { id: string; share_token: string } };
+  const live = (await (await app.request(`/api/share/${session.share_token}`)).json()) as { last_lat: number | null; id?: string };
+  assert.equal(live.last_lat, -7.28);
+  assert.equal(live.id, undefined);
+  await app.request(`/api/sessions/${session.id}/complete`, { method: 'POST', headers, body: JSON.stringify({}) });
+  const ended = (await (await app.request(`/api/share/${session.share_token}`)).json()) as { last_lat: number | null };
+  assert.equal(ended.last_lat, null);
+});
+
+test('Camera bonus needs an owned photo path; news import needs admin key', async () => {
+  const forged = await app.request('/api/reports', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      description: 'Lampu jalan mati di gang sempit.',
+      lat: -7.28, lng: 112.79, reporter_lat: -7.28, reporter_lng: 112.79,
+      photo_storage_path: 'someone-else/abc.jpg',
+    }),
+  });
+  assert.equal(forged.status, 400);
+
+  const up = await app.request('/api/reports/photo-upload-url', { method: 'POST', headers, body: JSON.stringify({}) });
+  assert.equal(up.status, 201);
+  const { storage_path } = (await up.json()) as { storage_path: string };
+  assert.ok(storage_path.startsWith('test-user-lumi-1/'));
+
+  const news = await app.request('/api/reports/extract-news', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ headline: 'Begal di Jalan Raya', snippet: 'Terjadi begal malam hari', source_url: 'https://example.com/x' }),
+  });
+  assert.equal(news.status, 403);
+});
+
+test('Safe-habit points are capped per action per day', async () => {
+  const h = { 'Content-Type': 'application/json', 'x-demo-user-id': 'habit-user' };
+  const first = (await (await app.request('/api/gamification/habit', { method: 'POST', headers: h, body: JSON.stringify({ action: 'cek_rute' }) })).json()) as { points: number };
+  const second = (await (await app.request('/api/gamification/habit', { method: 'POST', headers: h, body: JSON.stringify({ action: 'cek_rute' }) })).json()) as { points: number };
+  assert.equal(first.points, 10);
+  assert.equal(second.points, 10);
+});
+
+test('Production refuses the demo header when Supabase env is missing', async () => {
+  const prev = process.env.NODE_ENV;
+  process.env.NODE_ENV = 'production';
+  try {
+    const r = await app.request('/api/profile', { headers: { 'x-demo-user-id': 'anyone' } });
+    assert.equal(r.status, 503);
+  } finally {
+    // Kembalikan persis: assign undefined akan menjadi string "undefined".
+    if (prev === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = prev;
+  }
+});
+
+test('Character: new shape accepted; locked or duplicate-slot accessories rejected server-side', async () => {
+  const h = { 'Content-Type': 'application/json', 'x-demo-user-id': 'avatar-user' };
+  const put = (body: unknown) => app.request('/api/gamification/character', { method: 'PUT', headers: h, body: JSON.stringify(body) });
+  const ok = await put({ name: 'Awan', shape: 'cloud_buddy', color: '#EEEBFB', accessories: ['bow_ribbon'] });
+  assert.equal(ok.status, 200);
+  const saved = (await ok.json()) as { character_config: { shape: string; accessories: string[] } };
+  assert.equal(saved.character_config.shape, 'cloud_buddy');
+  assert.deepEqual(saved.character_config.accessories, ['bow_ribbon']);
+  assert.equal((await put({ name: 'A', shape: 'round_lantern', color: '#FFE08A', accessories: ['aura_firefly'] })).status, 400); // streak 0
+  assert.equal((await put({ name: 'A', shape: 'round_lantern', color: '#FFE08A', accessories: ['bow_ribbon', 'leaf_sprout'] })).status, 400);
+  assert.equal((await put({ name: 'A', shape: 'round_lantern', color: '#FFE08A', accessories: ['crown_admin'] })).status, 400);
 });

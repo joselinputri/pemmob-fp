@@ -146,8 +146,33 @@ authRoutes.delete('/account', requireAuth, async (c) => {
   }
 
   const supabase = getSupabaseAdmin();
+  // UU PDP: hapus juga rekaman & foto di storage, dan koordinat pelapor di laporan
+  // (laporan sendiri tetap ada sebagai data komunitas, tanpa jejak lokasi pelapor).
+  for (const bucket of ['lumi-evidence', 'lumi-reports']) {
+    await removeFolder(supabase, bucket, userId);
+  }
+  await supabase
+    .from('incident_reports')
+    .update({ reporter_lat: null, reporter_lng: null, image_phash: null })
+    .eq('user_id', userId);
   await supabase.from('profiles').delete().eq('id', userId);
   await supabase.auth.admin.deleteUser(userId).catch(() => null);
 
   return c.json({ message: 'Semua data pengguna berhasil dihapus permanen.' });
 });
+
+type Admin = ReturnType<typeof getSupabaseAdmin>;
+
+/** Hapus semua file di bawah `<prefix>/` (folder evidence bertingkat: user/sesi/file). */
+async function removeFolder(supabase: Admin, bucket: string, prefix: string, depth = 0): Promise<void> {
+  if (depth > 3) return;
+  const { data } = await supabase.storage.from(bucket).list(prefix, { limit: 1000 });
+  const files: string[] = [];
+  for (const item of data ?? []) {
+    const path = `${prefix}/${item.name}`;
+    // Item tanpa id adalah folder.
+    if (item.id) files.push(path);
+    else await removeFolder(supabase, bucket, path, depth + 1);
+  }
+  if (files.length) await supabase.storage.from(bucket).remove(files);
+}

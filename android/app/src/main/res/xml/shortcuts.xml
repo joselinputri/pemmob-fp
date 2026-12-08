@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="sos" android:enabled="true" android:icon="@drawable/ic_shortcut_sos"
+        android:shortcutShortLabel="@string/shortcut_sos_short" android:shortcutLongLabel="@string/shortcut_sos_long">
+        <intent android:action="id.its.lumi.action.SOS" android:targetPackage="id.its.lumi" android:targetClass="id.its.lumi.MainActivity" />
+    </shortcut>
+    <shortcut android:shortcutId="fake_call" android:enabled="true" android:icon="@drawable/ic_shortcut_call"
+        android:shortcutShortLabel="@string/shortcut_call_short" android:shortcutLongLabel="@string/shortcut_call_long">
+        <intent android:action="id.its.lumi.action.FAKE_CALL" android:targetPackage="id.its.lumi" android:targetClass="id.its.lumi.MainActivity" />
+    </shortcut>
+</shortcuts>

@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import { zValidator } from '@hono/zod-validator';
 import { isSupabaseConfigured } from '../config/env.js';
-import { getSupabaseAdmin } from '../lib/supabase.js';
+import { getSupabaseAdmin, requireAuth } from '../lib/supabase.js';
 import { calculateRouteSafetyScore, fetchRouteAlternatives, type RouteCandidate } from '../lib/routing.js';
 import { memoryStore } from '../lib/store.js';
 
@@ -25,7 +25,7 @@ function pointNearPolyline(
 }
 
 // POST /api/routes/check - "Cek Rute": compare Tercepat vs Teraman with clear explanation
-routesSafetyRoutes.post('/routes/check', zValidator('json', checkRouteSchema), async (c) => {
+routesSafetyRoutes.post('/routes/check', requireAuth, zValidator('json', checkRouteSchema), async (c) => {
   const { start_lat, start_lng, end_lat, end_lng } = c.req.valid('json');
   const rawRoutes = await fetchRouteAlternatives(start_lat, start_lng, end_lat, end_lng);
 

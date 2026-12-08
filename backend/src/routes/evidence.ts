@@ -24,6 +24,8 @@ evidenceRoutes.post('/evidence/upload-url', requireAuth, zValidator('json', regi
   const storagePath = `${userId}/${body.session_id}/${body.media_type}_${body.chunk_index}_${Date.now()}.${body.file_ext}`;
 
   if (!isSupabaseConfigured()) {
+    const s = memoryStore.sessions.get(body.session_id);
+    if (!s || s.user_id !== userId) return c.json({ error: 'Sesi tidak ditemukan' }, 404);
     const item = {
       id: crypto.randomUUID(),
       session_id: body.session_id,
@@ -45,6 +47,15 @@ evidenceRoutes.post('/evidence/upload-url', requireAuth, zValidator('json', regi
   }
 
   const supabase = getSupabaseAdmin();
+  // session_id juga masuk ke path storage, jadi harus sesi milik pemanggil.
+  const { data: owned } = await supabase
+    .from('safety_sessions')
+    .select('id')
+    .eq('id', body.session_id)
+    .eq('user_id', userId)
+    .maybeSingle();
+  if (!owned) return c.json({ error: 'Sesi tidak ditemukan' }, 404);
+
   const { data: signed, error: signErr } = await supabase.storage
     .from('lumi-evidence')
     .createSignedUploadUrl(storagePath);
@@ -101,6 +112,7 @@ evidenceRoutes.get('/evidence/export/:sessionId', requireAuth, async (c) => {
     .from('evidence_recordings')
     .select('*')
     .eq('session_id', sessionId)
+    .eq('user_id', userId)
     .order('chunk_index', { ascending: true });
 
   const { data: points } = await supabase

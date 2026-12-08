@@ -33,6 +33,11 @@ export async function requireAuth(c: Context, next: Next) {
   const demoUserId = c.req.header('x-demo-user-id');
 
   if (!isSupabaseConfigured()) {
+    // Mode demo memori hanya untuk lokal. Di produksi, env yang hilang
+    // tidak boleh berubah jadi "siapa pun bisa jadi user mana pun".
+    if (getEnv().NODE_ENV === 'production') {
+      return c.json({ error: 'Server belum dikonfigurasi' }, 503);
+    }
     if (demoUserId) {
       c.set('userId', demoUserId);
       return next();

@@ -11,6 +11,8 @@ const envSchema = z.object({
   GEMINI_MODEL: z.string().default('gemini-2.5-flash'),
   ORS_API_KEY: z.string().optional().default(''),
   FIREBASE_SERVICE_ACCOUNT_JSON: z.string().optional().default(''),
+  // Kunci untuk impor berita (POST /api/reports/extract-news). Kosong = route mati.
+  ADMIN_API_KEY: z.string().optional().default(''),
 });
 
 export type Env = z.infer<typeof envSchema>;

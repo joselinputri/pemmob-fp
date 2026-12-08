@@ -1,0 +1,244 @@
+package id.its.lumi.sensors
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
+import android.location.Geocoder
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
+import android.media.MediaRecorder
+import android.net.Uri
+import android.os.Build
+import android.os.Looper
+import id.its.lumi.core.Async
+import id.its.lumi.data.Api
+import id.its.lumi.data.Contact
+import java.io.File
+import java.util.Locale
+import kotlin.math.sqrt
+
+data class Fix(val lat: Double, val lng: Double, val accuracy: Float?, val address: String?) {
+    /** Teks yang bisa dibacakan ke operator 112. */
+    val readable: String get() = address ?: "%.5f, %.5f".format(Locale.US, lat, lng)
+}
+
+/** Lokasi lewat LocationManager bawaan (tanpa Google Play Services). */
+class LocationService(private val ctx: Context) {
+    private val lm = ctx.getSystemService(LocationManager::class.java)
+
+    fun hasPermission() = ctx.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+
+    /** Posisi sekarang, maksimal 8 detik; saat darurat posisi terakhir lebih baik daripada menunggu. */
+    @SuppressLint("MissingPermission")
+    fun current(withAddress: Boolean = true, done: (Fix?) -> Unit) {
+        if (!hasPermission()) return done(null)
+        val provider = when {
+            lm.isProviderEnabled(LocationManager.GPS_PROVIDER) -> LocationManager.GPS_PROVIDER
+            lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER) -> LocationManager.NETWORK_PROVIDER
+            else -> return done(lastKnown()?.let { Fix(it.latitude, it.longitude, it.accuracy, null) })
+        }
+        var finished = false
+        fun finish(l: Location?) {
+            if (finished) return
+            finished = true
+            val loc = l ?: lastKnown()
+            if (loc == null) return done(null)
+            if (!withAddress) return done(Fix(loc.latitude, loc.longitude, loc.accuracy, null))
+            Async.run({ address(loc.latitude, loc.longitude) }) { r -> done(Fix(loc.latitude, loc.longitude, loc.accuracy, r.getOrNull())) }
+        }
+        val listener = object : LocationListener {
+            override fun onLocationChanged(location: Location) {
+                lm.removeUpdates(this)
+                finish(location)
+            }
+            // Android 8-10: method ini masih abstrak; tanpa implementasi app crash saat GPS dimatikan.
+            override fun onProviderEnabled(provider: String) = Unit
+            override fun onProviderDisabled(provider: String) = Unit
+            @Deprecated("API lama")
+            override fun onStatusChanged(provider: String?, status: Int, extras: android.os.Bundle?) = Unit
+        }
+        lm.requestLocationUpdates(provider, 0L, 0f, listener, Looper.getMainLooper())
+        Async.ui(8_000) {
+            lm.removeUpdates(listener)
+            finish(null)
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun lastKnown(): Location? = listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER, LocationManager.PASSIVE_PROVIDER)
+        .mapNotNull { runCatching { lm.getLastKnownLocation(it) }.getOrNull() }
+        .maxByOrNull { it.time }
+
+    @Suppress("DEPRECATION")
+    private fun address(lat: Double, lng: Double): String? = runCatching {
+        if (!Geocoder.isPresent()) return null
+        val a = Geocoder(ctx, Locale("id", "ID")).getFromLocation(lat, lng, 1)?.firstOrNull() ?: return null
+        listOfNotNull(a.thoroughfare, a.subLocality, a.locality).filter { it.isNotBlank() }.joinToString(", ").ifEmpty { null }
+    }.getOrNull()
+
+    @Suppress("DEPRECATION")
+    fun geocode(query: String): DoubleArray? = runCatching {
+        Geocoder(ctx, Locale("id", "ID")).getFromLocationName("$query, Surabaya", 1)?.firstOrNull()?.let { doubleArrayOf(it.latitude, it.longitude) }
+    }.getOrNull()
+
+    companion object {
+        /** Surabaya, hanya untuk memusatkan peta saat izin lokasi ditolak. */
+        val FALLBACK = Fix(-7.2575, 112.7521, null, null)
+    }
+}
+
+/**
+ * Goyang HP 3 kali dalam 1,2 detik memicu [onShake].
+ * shortcut: hanya aktif saat app terbuka; deteksi latar belakang butuh foreground service.
+ */
+class ShakeDetector(ctx: Context, private val onShake: () -> Unit) : SensorEventListener {
+    private val sm = ctx.getSystemService(SensorManager::class.java)
+    private val peaks = ArrayDeque<Long>()
+    private var lastFire = 0L
+
+    fun start() {
+        val s = sm.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION) ?: return
+        sm.registerListener(this, s, SensorManager.SENSOR_DELAY_GAME)
+    }
+
+    fun stop() = sm.unregisterListener(this)
+
+    override fun onSensorChanged(e: SensorEvent) {
+        val g = sqrt(e.values[0] * e.values[0] + e.values[1] * e.values[1] + e.values[2] * e.values[2])
+        if (g < THRESHOLD) return
+        val now = System.currentTimeMillis()
+        peaks.addLast(now)
+        while (peaks.isNotEmpty() && now - peaks.first() > WINDOW) peaks.removeFirst()
+        if (peaks.size >= 3 && now - lastFire > COOLDOWN) {
+            lastFire = now
+            peaks.clear()
+            onShake()
+        }
+    }
+
+    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+
+    private companion object {
+        const val THRESHOLD = 18f // m/s^2 tanpa gravitasi; jalan kaki biasa < 8
+        const val WINDOW = 1200L
+        const val COOLDOWN = 4000L
+    }
+}
+
+/**
+ * Rekam bukti suara per potongan 10 detik; tiap potongan langsung diunggah
+ * supaya bukti tetap ada walau HP direbut. Android menampilkan indikator
+ * mikrofon saat merekam; app ini tidak mencoba menyembunyikannya.
+ */
+class EvidenceRecorder(private val ctx: Context, private val api: Api, private val onChange: () -> Unit) {
+    private var recorder: MediaRecorder? = null
+    private var sessionId: String? = null
+    private var chunk = 0
+    private var file: File? = null
+    var uploaded = 0; private set
+    var pending = 0; private set
+    val isRecording get() = sessionId != null
+
+    fun hasPermission() = ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+    fun start(id: String): Boolean {
+        if (isRecording) return true
+        if (!hasPermission()) return false
+        sessionId = id
+        chunk = 0
+        startChunk()
+        onChange()
+        return true
+    }
+
+    fun stop() {
+        Async.main.removeCallbacks(rotate)
+        val sid = sessionId ?: return
+        sessionId = null
+        finishChunk(sid, chunk)
+        onChange()
+    }
+
+    private val rotate = Runnable {
+        val sid = sessionId ?: return@Runnable
+        val index = chunk++
+        finishChunk(sid, index)
+        startChunk()
+    }
+
+    private fun startChunk() {
+        val f = File(ctx.cacheDir, "lumi_${sessionId}_$chunk.m4a")
+        file = f
+        recorder = newRecorder().apply {
+            setAudioSource(MediaRecorder.AudioSource.MIC)
+            setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+            setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+            setAudioEncodingBitRate(64_000)
+            setAudioChannels(1)
+            setOutputFile(f.absolutePath)
+            prepare()
+            start()
+        }
+        Async.main.postDelayed(rotate, CHUNK_MS)
+    }
+
+    private fun finishChunk(sid: String, index: Int) {
+        val f = file ?: return
+        runCatching { recorder?.stop() }
+        recorder?.release()
+        recorder = null
+        pending++
+        onChange()
+        Async.run({
+            val url = api.evidenceUploadUrl(sid, index, (CHUNK_MS / 1000).toInt())
+            if (url != null) api.uploadSigned(url, f.readBytes(), "audio/mp4")
+            f.delete() // aman di server; jangan tinggalkan salinan di HP
+        }) { r ->
+            pending--
+            if (r.isSuccess) uploaded++
+            // shortcut: potongan yang gagal diunggah tetap di cache, belum ada antrean ulang.
+            onChange()
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun newRecorder() = if (Build.VERSION.SDK_INT >= 31) MediaRecorder(ctx) else MediaRecorder()
+
+    private companion object { const val CHUNK_MS = 10_000L }
+}
+
+object Launch {
+    /** 08xx / +62xx -> 62xx (format wa.me). */
+    fun intlPhone(raw: String): String {
+        val d = raw.filter { it.isDigit() }
+        return if (d.startsWith("0")) "62" + d.substring(1) else d
+    }
+
+    /** Membuka dialer dengan nomor terisi. 112 tidak bisa ditelepon langsung oleh app pihak ketiga. */
+    fun dial(ctx: Context, number: String) {
+        val first = Regex("[0-9()\\- ]{3,}").find(number)?.value ?: number
+        ctx.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + first.filter { it.isDigit() })))
+    }
+
+    fun sosMessage(location: String, shareUrl: String, codeWord: String?): String {
+        val code = if (codeWord.isNullOrBlank()) "" else "[$codeWord] "
+        return "${code}Aku butuh bantuan. Lokasiku: $location. Pantau langsung: $shareUrl . Kalau darurat, hubungi 112."
+    }
+
+    /** SMS ke semua kontak sekaligus; jalan walau data internet lemah. */
+    fun sms(ctx: Context, contacts: List<Contact>, body: String) {
+        val to = contacts.joinToString(",") { it.phone.replace(" ", "") }
+        ctx.startActivity(Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:$to")).putExtra("sms_body", body))
+    }
+
+    fun whatsapp(ctx: Context, c: Contact, body: String) {
+        ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/${intlPhone(c.phone)}?text=${Uri.encode(body)}")))
+    }
+}
