@@ -1,0 +1,57 @@
+import { Hono } from 'hono';
+import { isSupabaseConfigured } from '../config/env.js';
+import { getSupabaseAdmin } from '../lib/supabase.js';
+import { fetchOsmEmergencyPlaces, OFFICIAL_HOTLINES } from '../lib/overpass.js';
+
+export const directoryRoutes = new Hono();
+
+// GET /api/directory/hotlines - Verified 112, SAPA 129, Healing119, Komnas Perempuan (referral), RSJ Menur
+directoryRoutes.get('/directory/hotlines', (c) => {
+  return c.json({
+    hotlines: OFFICIAL_HOTLINES,
+    disclaimer:
+      'Lumi bukan pengganti 112. Komnas Perempuan berperan sebagai unit rujukan (UPR), bukan penolong darurat langsung.',
+  });
+});
+
+// GET /api/directory/nearby - Nearby polsek, damkar, RS/IGD (cached in Supabase, fallback to Overpass API)
+directoryRoutes.get('/directory/nearby', async (c) => {
+  const lat = Number(c.req.query('lat') ?? '-7.2575');
+  const lng = Number(c.req.query('lng') ?? '112.7521');
+  const radius = Number(c.req.query('radius') ?? '5000');
+  const category = c.req.query('category') || null;
+
+  if (isSupabaseConfigured()) {
+    const supabase = getSupabaseAdmin();
+    const { data } = await supabase.rpc('get_directory_nearby', {
+      p_lat: lat,
+      p_lng: lng,
+      p_radius_m: radius,
+      p_category: category,
+    });
+    if (data && (data as unknown[]).length > 0) {
+      return c.json({ places: data, source: 'supabase_cache' });
+    }
+  }
+
+  const osmPlaces = await fetchOsmEmergencyPlaces(lat, lng, radius);
+  const filtered = category ? osmPlaces.filter((p) => p.category === category) : osmPlaces;
+
+  // Cache into Supabase asynchronously if configured
+  if (isSupabaseConfigured() && osmPlaces.length > 0) {
+    const supabase = getSupabaseAdmin();
+    void supabase.from('emergency_directory').insert(
+      osmPlaces.map((p) => ({
+        name: p.name,
+        category: p.category,
+        phone: p.phone,
+        address: p.address,
+        lat: p.lat,
+        lng: p.lng,
+        source: 'osm',
+      }))
+    );
+  }
+
+  return c.json({ places: filtered, source: 'overpass_live' });
+});

@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Lumi — Pantau Perjalanan & Lokasi Darurat</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; margin: 0; background: #fffbf5; color: #1f2937; }
+    header { padding: 14px 16px; background: #111827; color: #fff; display: flex; justify-content: space-between; align-items: center; }
+    .badge { padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; }
+    .badge.sos { background: #ef4444; color: #fff; }
+    .badge.active { background: #f59e0b; color: #111827; }
+    .badge.done { background: #10b981; color: #fff; }
+    #map { height: 55vh; width: 100%; }
+    .card { padding: 16px; max-width: 640px; margin: 0 auto; }
+    .btn-112 { display: block; text-align: center; background: #dc2626; color: #fff; text-decoration: none; padding: 14px; border-radius: 10px; font-weight: 700; margin-top: 12px; }
+    .disclaimer { font-size: 12px; color: #6b7280; margin-top: 12px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div><strong>Lumi</strong> · Pantau Lokasi</div>
+    <span id="statusBadge" class="badge active">Memuat...</span>
+  </header>
+  <div id="map"></div>
+  <div class="card">
+    <h2 id="title" style="margin:0 0 8px">Menghubungkan ke lokasi...</h2>
+    <p id="details" style="margin:0 0 8px"></p>
+    <p id="updated" style="font-size:13px;color:#4b5563;margin:0"></p>
+    <a class="btn-112" href="tel:112">Hubungi Darurat 112 Sekarang</a>
+    <p class="disclaimer">Lumi membantu memanggil bantuan dan membagikan lokasi. Untuk kondisi darurat segera hubungi 112 atau orang terdekat.</p>
+  </div>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script>
+    const params = new URLSearchParams(window.location.search);
+    const token = params.get('token');
+    const apiBase = params.get('api') || 'http://localhost:3000';
+
+    const map = L.map('map').setView([-7.2575, 112.7521], 14);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      attribution: '&copy; OpenStreetMap contributors'
+    }).addTo(map);
+    let marker = null;
+
+    async function refreshLocation() {
+      if (!token) {
+        document.getElementById('title').textContent = 'Token link tidak ditemukan.';
+        return;
+      }
+      try {
+        const res = await fetch(`${apiBase}/api/share/${encodeURIComponent(token)}`);
+        if (!res.ok) throw new Error('Link tidak valid');
+        const data = await res.json();
+
+        const badge = document.getElementById('statusBadge');
+        if (data.status === 'sos_triggered') {
+          badge.textContent = 'SOS DARURAT';
+          badge.className = 'badge sos';
+          document.getElementById('title').textContent = 'Pengguna membutuhkan bantuan!';
+        } else if (data.status === 'completed' || data.status === 'false_alarm') {
+          badge.textContent = 'AMAN / SELESAI';
+          badge.className = 'badge done';
+          document.getElementById('title').textContent = 'Pengguna sudah sampai / aman.';
+        } else {
+          badge.textContent = data.mode === 'tahan_freeze' ? 'MODE TAHAN-FREEZE' : 'PULANG AMAN';
+          badge.className = 'badge active';
+          document.getElementById('title').textContent = `Perjalanan menuju ${data.destination_name || 'tujuan'}`;
+        }
+
+        document.getElementById('details').textContent =
+          `Alamat terakhir: ${data.last_address || `${data.last_lat}, ${data.last_lng}`} · Bukti audio tersimpan: ${data.evidence_chunks_count || 0} klip.`;
+        document.getElementById('updated').textContent =
+          `Diperbarui: ${data.last_location_at ? new Date(data.last_location_at).toLocaleString('id-ID') : '-'}`;
+
+        if (data.last_lat && data.last_lng) {
+          const latLng = [data.last_lat, data.last_lng];
+          if (!marker) marker = L.marker(latLng).addTo(map);
+          else marker.setLatLng(latLng);
+          map.setView(latLng, 16);
+        }
+      } catch (e) {
+        document.getElementById('title').textContent = 'Link tidak valid atau sudah kedaluwarsa.';
+      }
+    }
+
+    refreshLocation();
+    setInterval(refreshLocation, 5000);
+  </script>
+</body>
+</html>

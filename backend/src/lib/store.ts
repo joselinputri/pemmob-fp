@@ -1,0 +1,154 @@
+import crypto from 'node:crypto';
+
+/**
+ * In-memory fallback store used ONLY when Supabase env vars are not set.
+ * Allows running the server and automated tests locally before Supabase is connected.
+ */
+export interface MemoryProfile {
+  id: string;
+  display_name: string | null;
+  is_anonymous: boolean;
+  secret_code_word: string | null;
+  safe_plan: Record<string, unknown>;
+  disguise_mode: boolean;
+  disguise_app_name: string;
+  reputation_score: number;
+  points: number;
+  streak_count: number;
+  streak_last_date: string | null;
+  streak_freeze_used_at: string | null;
+  character_config: {
+    name: string;
+    shape: string;
+    color: string;
+    accessories: string[];
+    evolution_stage: number;
+  };
+  consent_audio_recording: boolean;
+  consent_ai_diary: boolean;
+}
+
+export interface MemoryContact {
+  id: string;
+  user_id: string;
+  name: string;
+  phone: string;
+  fcm_token?: string | null;
+  is_guardian: boolean;
+  allow_live_audio: boolean;
+}
+
+export interface MemorySession {
+  id: string;
+  user_id: string;
+  mode: 'pulang_aman' | 'tahan_freeze' | 'sos';
+  status: 'active' | 'sos_triggered' | 'completed' | 'false_alarm';
+  share_token: string;
+  destination_name?: string;
+  destination_lat?: number;
+  destination_lng?: number;
+  expected_arrival_at?: string;
+  check_in_interval_minutes: number;
+  last_check_in_at: string;
+  next_check_in_at?: string;
+  last_lat?: number;
+  last_lng?: number;
+  last_address?: string;
+  last_location_at?: string;
+  cancel_pin_hash?: string;
+  trigger_source?: string;
+  created_at: string;
+  ended_at?: string;
+}
+
+export interface MemoryReport {
+  id: string;
+  user_id: string | null;
+  source_type: 'user_report' | 'news_extracted' | 'osm_seed';
+  category: string;
+  description: string;
+  photo_storage_path: string | null;
+  lat: number;
+  lng: number;
+  address_text?: string;
+  ai_trust_score: number;
+  ai_status: 'terverifikasi' | 'perlu_dicek' | 'diragukan';
+  ai_urgency: string;
+  ai_reason?: string;
+  incident_hour?: number | null;
+  news_source_url?: string;
+  expires_at: string;
+  created_at: string;
+  reactions: Record<string, string>;
+}
+
+export interface MemoryTip {
+  id: string;
+  user_id: string;
+  tip_type: string;
+  title: string;
+  content: string;
+  lat?: number;
+  lng?: number;
+  time_window?: string;
+  transport_mode?: string;
+  is_anonymous: boolean;
+  created_at: string;
+  reactions: Record<string, string>;
+}
+
+export interface MemoryEvidence {
+  id: string;
+  session_id: string;
+  user_id: string;
+  media_type: 'audio' | 'photo';
+  storage_path: string;
+  chunk_index: number;
+  duration_sec?: number;
+  recorded_at: string;
+}
+
+export const memoryStore = {
+  profiles: new Map<string, MemoryProfile>(),
+  contacts: new Map<string, MemoryContact[]>(),
+  sessions: new Map<string, MemorySession>(),
+  reports: new Map<string, MemoryReport>(),
+  tips: new Map<string, MemoryTip>(),
+  evidence: new Map<string, MemoryEvidence[]>(),
+  unlocks: new Map<string, string[]>(),
+
+  getOrCreateProfile(userId: string): MemoryProfile {
+    let p = this.profiles.get(userId);
+    if (!p) {
+      p = {
+        id: userId,
+        display_name: null,
+        is_anonymous: true,
+        secret_code_word: null,
+        safe_plan: {},
+        disguise_mode: false,
+        disguise_app_name: 'Catatan',
+        reputation_score: 50,
+        points: 0,
+        streak_count: 0,
+        streak_last_date: null,
+        streak_freeze_used_at: null,
+        character_config: {
+          name: 'Lumi',
+          shape: 'round_lantern',
+          color: '#FFE082',
+          accessories: [],
+          evolution_stage: 1,
+        },
+        consent_audio_recording: false,
+        consent_ai_diary: false,
+      };
+      this.profiles.set(userId, p);
+    }
+    return p;
+  },
+
+  hashPin(pin: string): string {
+    return crypto.createHash('sha256').update(pin).digest('hex');
+  },
+};
