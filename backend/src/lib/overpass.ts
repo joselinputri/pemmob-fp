@@ -83,13 +83,64 @@ export interface OsmPlace {
  * Fetches nearby police stations, fire stations, and hospitals from OpenStreetMap Overpass API.
  * Intended to be cached in `emergency_directory` table.
  */
+type OverpassResult = {
+  elements?: Array<{
+    lat?: number;
+    lon?: number;
+    center?: { lat: number; lon: number };
+    tags?: Record<string, string>;
+  }>;
+};
+
+/**
+ * Server Overpass publik sering penuh (429/504) atau menolak permintaan tanpa identitas.
+ * Coba beberapa server sekaligus dengan batas waktu, pakai jawaban pertama yang berhasil,
+ * dan batalkan sisanya. Total tetap di bawah batas waktu fungsi Vercel.
+ */
+export const OVERPASS_MIRRORS = [
+  'https://overpass-api.de/api/interpreter',
+  'https://overpass.kumi.systems/api/interpreter',
+  'https://overpass.private.coffee/api/interpreter',
+];
+
+export async function queryOverpass(query: string, timeoutMs = 8000): Promise<OverpassResult | null> {
+  const controllers = OVERPASS_MIRRORS.map(() => new AbortController());
+  const timer = setTimeout(() => controllers.forEach((c) => c.abort()), timeoutMs);
+  try {
+    return await Promise.any(
+      OVERPASS_MIRRORS.map(async (url, i) => {
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/x-www-form-urlencoded',
+            Accept: 'application/json',
+            'User-Agent': 'LumiApp/0.1 (ITS student project; emergency directory)',
+          },
+          body: `data=${encodeURIComponent(query)}`,
+          signal: controllers[i].signal,
+        });
+        if (!res.ok) throw new Error(`${url} -> HTTP ${res.status}`);
+        const json = (await res.json()) as OverpassResult;
+        controllers.forEach((c, j) => { if (j !== i) c.abort(); });
+        return json;
+      })
+    );
+  } catch (e) {
+    const errs = e instanceof AggregateError ? e.errors.map((x) => String((x as Error)?.message ?? x)) : [String(e)];
+    console.error('[overpass] semua server gagal:', errs.join(' | '));
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function fetchOsmEmergencyPlaces(
   lat: number,
   lng: number,
   radiusMeters = 5000
 ): Promise<OsmPlace[]> {
   const query = `
-    [out:json][timeout:15];
+    [out:json][timeout:8];
     (
       node["amenity"="police"](around:${radiusMeters},${lat},${lng});
       way["amenity"="police"](around:${radiusMeters},${lat},${lng});
@@ -101,21 +152,8 @@ export async function fetchOsmEmergencyPlaces(
   `;
 
   try {
-    const res = await fetch('https://overpass-api.de/api/interpreter', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: `data=${encodeURIComponent(query)}`,
-    });
-
-    if (!res.ok) return [];
-    const data = (await res.json()) as {
-      elements?: Array<{
-        lat?: number;
-        lon?: number;
-        center?: { lat: number; lon: number };
-        tags?: Record<string, string>;
-      }>;
-    };
+    const data = await queryOverpass(query);
+    if (!data) return [];
 
     const results: OsmPlace[] = [];
     for (const el of data.elements ?? []) {
