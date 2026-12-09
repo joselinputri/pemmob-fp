@@ -248,6 +248,9 @@ class LumiMascotView(
                     if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
                 }
                 path.close()
+                // Bintang tidak punya tangan/kaki, jadi warna cat sisa gambar sebelumnya (transparan) ikut terpakai.
+                // Set opak dulu supaya warna tubuh tampil penuh.
+                p.color = Color.WHITE
                 p.shader = bodyShader(21f, 95f, deep)
                 p.pathEffect = android.graphics.CornerPathEffect(9f)
                 c.drawPath(path, p)

@@ -311,7 +311,7 @@ class GroundingScreen(act: MainActivity) : Screen(act) {
 fun Screen.hotlineCard(h: Hotline): View = act.run {
     card(C.TINT) {
         addView(hbox {
-            addView(text(h.phone.split(" ").first(), T.SUB, C.PRIMARY_STRONG) {
+            addView(text(h.phone, T.SUB, C.PRIMARY_STRONG) {
                 gravity = Gravity.CENTER
                 background = shape(C.BG, dp(14).toFloat())
                 minWidth = dp(56)
@@ -408,4 +408,3 @@ class HelpTab(act: MainActivity) : Screen(act) {
         }
     }
 }
-

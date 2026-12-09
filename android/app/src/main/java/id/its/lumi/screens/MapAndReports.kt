@@ -40,6 +40,7 @@ import id.its.lumi.core.vbox
 import id.its.lumi.data.Report
 import id.its.lumi.data.RouteOption
 import id.its.lumi.data.categoryLabel
+import id.its.lumi.sensors.LightMeter
 import id.its.lumi.sensors.LocationService
 import id.its.lumi.state.AppState
 import id.its.lumi.widgets.Mood
@@ -131,6 +132,8 @@ class MapTab(act: MainActivity) : Screen(act) {
     override fun onShow() {
         if (loaded) return
         loaded = true
+        list.removeAllViews()
+        list.addView(act.text("Mencari lokasimu\u2026", T.BODY, C.MUTED))
         act.withLocation {
             AppState.location.current(withAddress = false) { f ->
                 if (f != null) { center = f; map.me = doubleArrayOf(f.lat, f.lng); map.moveTo(f.lat, f.lng, 15.0) }
@@ -200,9 +203,9 @@ class MapTab(act: MainActivity) : Screen(act) {
                                     if (res.isSuccess) { thanks.text = "Terima kasih. Konfirmasimu membantu warga lain."; AppState.habit("konfirmasi_laporan") }
                                     else { picked = null; render(); act.toast(res.exceptionOrNull()!!.userMessage()) }
                                 }
-                            }.lp(0, WRAP, 1f, end = 8, bottom = 8))
+                            }.lp(0, WRAP, 1f, end = 8))
                         }
-                    })
+                    }.lp(bottom = 8))
                 }
             }
             render()
@@ -216,6 +219,10 @@ class MapTab(act: MainActivity) : Screen(act) {
 class ReportFormScreen(act: MainActivity) : Screen(act) {
     private var category: String? = null
     private var photo: ByteArray? = null
+    private var light: LightMeter? = null
+
+    override fun onShow() { light?.start() }
+    override fun onHide() { light?.stop() }
 
     override fun build(): View = page("Lapor kejadian") {
         val chips = act.vbox()
@@ -223,13 +230,23 @@ class ReportFormScreen(act: MainActivity) : Screen(act) {
         fun renderChips() {
             chips.removeAllViews()
             categoryLabel.entries.chunked(2).forEach { row ->
-                chips.addView(act.hbox { row.forEach { (k, v) -> addView(act.chip(v, category == k, categoryIcon[k]) { category = if (category == k) null else k; renderChips(); renderPhoto(photoHost) }.lp(WRAP, WRAP, end = 8, bottom = 8)) } })
+                chips.addView(act.hbox { row.forEach { (k, v) -> addView(act.chip(v, category == k, categoryIcon[k]) { category = if (category == k) null else k; renderChips(); renderPhoto(photoHost) }.lp(WRAP, WRAP, end = 8)) } }.lp(bottom = 8))
             }
         }
         renderChips()
         addView(act.text("Jenis kejadian", T.SUB).lp(top = 8, bottom = 8))
         addView(chips)
         addView(act.text("Boleh dikosongkan, AI akan memilihkan.", T.SMALL, C.MUTED))
+        // Sensor cahaya: baca lux di lokasi pelapor sebagai bukti tambahan.
+        val luxView = act.text("Sensor cahaya: membaca\u2026", T.SMALL, C.MUTED)
+        addView(act.card(C.TINT) { addView(luxView) }.lp(top = 12))
+        val meter = LightMeter(act) { lux ->
+            val dark = lux < LightMeter.DARK_LUX
+            luxView.text = "Sensor cahaya: ${lux.toInt()} lux (${LightMeter.label(lux)})" +
+                    if (dark && category != "jalan_gelap") ". Cocok dilaporkan sebagai Jalan gelap." else ""
+        }
+        if (!meter.available) luxView.text = "Sensor cahaya tidak tersedia di HP ini."
+        light = meter
         val desc = act.field("Apa yang terjadi?", lines = 5, max = 500)
         addView(act.labeled("Apa yang terjadi?", desc, "Tulis pola lokasi dan waktu. Jangan tulis nama, ciri fisik pelaku, atau nomor HP.").lp(top = 20))
         addView(photoHost.lp(top = 16))
@@ -255,7 +272,7 @@ class ReportFormScreen(act: MainActivity) : Screen(act) {
         }
         host.addView(button(if (photo == null) "Ambil foto dari kamera" else "Foto siap, ambil ulang", Btn.OUTLINE, if (photo == null) Ic.PHOTO_CAMERA else Ic.CHECK_CIRCLE) {
             act.withPermissions(android.Manifest.permission.CAMERA) { ok ->
-                if (!ok) return@withPermissions
+                if (!ok) return@withPermissions act.toast("Izin kamera dibutuhkan. Aktifkan di Pengaturan > Aplikasi > Lumi > Izin.")
                 val i = Intent(MediaStore.ACTION_IMAGE_CAPTURE)
                     .putExtra(MediaStore.EXTRA_OUTPUT, PhotoProvider.uri())
                     .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -280,7 +297,11 @@ class ReportFormScreen(act: MainActivity) : Screen(act) {
         return out.toByteArray()
     }
 
-    private fun send(description: String, done: () -> Unit) {
+    private fun send(raw: String, done: () -> Unit) {
+        // Data sensor cahaya ikut dikirim untuk laporan gelap supaya bisa dinilai AI.
+        val lux = light?.lux
+        val note = if (lux != null && (category == "jalan_gelap" || lux < LightMeter.DARK_LUX)) " [Sensor cahaya: ${lux.toInt()} lux]" else ""
+        val description = if (raw.length + note.length <= 500) raw + note else raw
         AppState.location.current { fix ->
             if (fix == null) { done(); act.toast("Izin lokasi dibutuhkan untuk menandai titik laporan."); return@current }
             val bytes = photo.takeIf { category != "pelecehan" }
@@ -337,16 +358,18 @@ class RouteScreen(act: MainActivity) : Screen(act) {
             AppState.location.current(withAddress = false) { from ->
                 if (from == null) { act.toast("Izin lokasi dibutuhkan untuk titik awal rute."); return@current }
                 Async.run({
-                    val to = AppState.location.geocode(q) ?: throw IllegalStateException("Tujuan tidak ketemu. Coba nama jalan lain.")
-                    AppState.api.checkRoute(from.lat, from.lng, to[0], to[1])
+                    val dest = AppState.location.geocode(q) ?: throw IllegalStateException("Tujuan tidak ketemu. Coba nama jalan lain.")
+                    Pair(dest, AppState.api.checkRoute(from.lat, from.lng, dest[0], dest[1]))
                 }) { r ->
                     r.onFailure { act.toast(if (it is IllegalStateException) it.message!! else it.userMessage()) }
-                    r.onSuccess { list ->
+                    r.onSuccess { (dest, list) ->
                         routes = list
                         selected = list.firstOrNull { it.label == "teraman" }?.id ?: list.firstOrNull()?.id
                         map.me = doubleArrayOf(from.lat, from.lng)
+                        // Penanda tujuan supaya ujung rute jelas.
+                        map.markers = listOf(TileMapView.Marker(dest[0], dest[1], Ic.PLACE, true, "Tujuan") { act.toast("Tujuan: $q") })
                         render()
-                        map.post { map.fit(list.flatMap { it.points }) }
+                        map.post { map.fit(list.flatMap { it.points } + listOf(dest)) }
                         AppState.habit("cek_rute")
                     }
                 }

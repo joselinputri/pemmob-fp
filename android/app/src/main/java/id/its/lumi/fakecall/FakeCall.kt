@@ -36,6 +36,7 @@ import id.its.lumi.core.Ic
 import id.its.lumi.core.MATCH
 import id.its.lumi.core.T
 import id.its.lumi.core.WRAP
+import id.its.lumi.sensors.ProximityWatcher
 import id.its.lumi.core.circle
 import id.its.lumi.core.dp
 import id.its.lumi.core.flp
@@ -185,6 +186,7 @@ class IncomingCallActivity : Activity() {
     private lateinit var caller: Caller
     private var speaker = false
     private var muted = false
+    private var proximity: ProximityWatcher? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -301,6 +303,15 @@ class IncomingCallActivity : Activity() {
             addView(endButton().lp(dp(76), dp(76), top = 40))
             addView(text("Tahan tombol merah 2 detik untuk SOS", T.SMALL, 0xFF8FA3B6.toInt()).lp(WRAP, WRAP, top = 10))
         }.flp(MATCH, MATCH))
+        // Sensor proximity: layar jadi hitam dan tidak bisa disentuh saat HP di telinga, seperti telepon sungguhan.
+        val blackout = View(this).apply {
+            setBackgroundColor(Color.BLACK)
+            isClickable = true
+            visibility = View.GONE
+        }
+        root.addView(blackout.flp(MATCH, MATCH))
+        proximity?.stop()
+        proximity = ProximityWatcher(this) { near -> blackout.visibility = if (near) View.VISIBLE else View.GONE }.also { it.start() }
     }
 
     private fun toggle(code: String, label: String, onToggle: (Boolean) -> Unit): View {
@@ -359,6 +370,7 @@ class IncomingCallActivity : Activity() {
         else @Suppress("DEPRECATION") getSystemService(Vibrator::class.java)
 
     override fun onDestroy() {
+        proximity?.stop()
         stopRinging()
         player?.release()
         getSystemService(AudioManager::class.java).mode = AudioManager.MODE_NORMAL

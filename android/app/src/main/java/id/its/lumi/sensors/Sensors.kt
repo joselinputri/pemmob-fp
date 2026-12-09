@@ -133,6 +133,69 @@ class ShakeDetector(ctx: Context, private val onShake: () -> Unit) : SensorEvent
 }
 
 /**
+ * Sensor cahaya (lux). Dipakai di form laporan: kondisi gelap di lokasi pelapor
+ * jadi bukti tambahan untuk laporan "Jalan gelap" dan ikut dinilai AI.
+ */
+class LightMeter(ctx: Context, private val onLux: (Float) -> Unit) : SensorEventListener {
+    private val sm = ctx.getSystemService(SensorManager::class.java)
+    val available: Boolean get() = sm.getDefaultSensor(Sensor.TYPE_LIGHT) != null
+    var lux: Float? = null
+        private set
+
+    fun start() {
+        val s = sm.getDefaultSensor(Sensor.TYPE_LIGHT) ?: return
+        sm.registerListener(this, s, SensorManager.SENSOR_DELAY_NORMAL)
+    }
+
+    fun stop() = sm.unregisterListener(this)
+
+    override fun onSensorChanged(e: SensorEvent) {
+        val v = e.values[0]
+        lux = v
+        onLux(v)
+    }
+
+    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+
+    companion object {
+        /** Di bawah ini dianggap gelap (jalan tanpa lampu biasanya < 10 lux). */
+        const val DARK_LUX = 10f
+        fun label(lux: Float) = when {
+            lux < DARK_LUX -> "gelap"
+            lux < 50f -> "redup"
+            else -> "terang"
+        }
+    }
+}
+
+/**
+ * Sensor proximity: [onNear] true saat HP ditempel ke telinga.
+ * Dipakai di telepon palsu supaya layar gelap seperti telepon sungguhan.
+ */
+class ProximityWatcher(ctx: Context, private val onNear: (Boolean) -> Unit) : SensorEventListener {
+    private val sm = ctx.getSystemService(SensorManager::class.java)
+    private var near: Boolean? = null
+
+    fun start() {
+        val s = sm.getDefaultSensor(Sensor.TYPE_PROXIMITY) ?: return
+        sm.registerListener(this, s, SensorManager.SENSOR_DELAY_NORMAL)
+    }
+
+    fun stop() = sm.unregisterListener(this)
+
+    override fun onSensorChanged(e: SensorEvent) {
+        // Banyak sensor hanya biner: 0 = dekat, maximumRange = jauh.
+        val now = e.values[0] < minOf(e.sensor.maximumRange, 5f)
+        if (now != near) {
+            near = now
+            onNear(now)
+        }
+    }
+
+    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+}
+
+/**
  * Rekam bukti suara per potongan 10 detik; tiap potongan langsung diunggah
  * supaya bukti tetap ada walau HP direbut. Android menampilkan indikator
  * mikrofon saat merekam; app ini tidak mencoba menyembunyikannya.

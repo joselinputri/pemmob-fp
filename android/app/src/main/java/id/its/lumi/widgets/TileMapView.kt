@@ -58,7 +58,7 @@ class TileMapView(ctx: Context) : View(ctx) {
     }
 
     fun moveTo(lat: Double, lng: Double, z: Double = zoom) {
-        centerLat = lat; centerLng = lng; zoom = z.coerceIn(3.0, 18.0); invalidate()
+        centerLat = lat; centerLng = lng; zoom = z.coerceIn(3.0, 19.0); invalidate()
     }
 
     /** Pas-kan semua titik ke layar. */
@@ -119,12 +119,6 @@ class TileMapView(ctx: Context) : View(ctx) {
             l.points.forEachIndexed { i, pt -> if (i == 0) path.moveTo(screenX(pt[1]), screenY(pt[0])) else path.lineTo(screenX(pt[1]), screenY(pt[0])) }
             c.drawPath(path, linePaint)
         }
-        me?.let {
-            val x = screenX(it[1]); val y = screenY(it[0])
-            p.color = 0x221C2A36; c.drawCircle(x, y, dp(18).toFloat(), p)
-            p.color = 0xFFFFFFFF.toInt(); c.drawCircle(x, y, dp(11).toFloat(), p)
-            p.color = C.INK; c.drawCircle(x, y, dp(7).toFloat(), p)
-        }
         val r = dp(18).toFloat()
         for (m in markers) {
             val x = screenX(m.lng); val y = screenY(m.lat)
@@ -134,6 +128,13 @@ class TileMapView(ctx: Context) : View(ctx) {
             p.color = if (m.filled) 0xFFFFFFFF.toInt() else C.PRIMARY
             p.typeface = Fonts.icons; p.textSize = dp(18).toFloat(); p.textAlign = Paint.Align.CENTER
             c.drawText(m.icon, x, y - (p.descent() + p.ascent()) / 2, p)
+        }
+        // Titik "kamu" digambar paling atas supaya tidak tertutup marker laporan di lokasi yang sama.
+        me?.let {
+            val x = screenX(it[1]); val y = screenY(it[0])
+            p.color = 0x221C2A36; c.drawCircle(x, y, dp(18).toFloat(), p)
+            p.color = 0xFFFFFFFF.toInt(); c.drawCircle(x, y, dp(11).toFloat(), p)
+            p.color = C.INK; c.drawCircle(x, y, dp(7).toFloat(), p)
         }
         p.textAlign = Paint.Align.LEFT
         p.typeface = Fonts.regular; p.textSize = dp(10).toFloat(); p.color = 0xCC1C2A36.toInt()
@@ -176,7 +177,7 @@ class TileMapView(ctx: Context) : View(ctx) {
 
     private val scaler = ScaleGestureDetector(ctx, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
         override fun onScale(d: ScaleGestureDetector): Boolean {
-            zoom = (zoom + ln(d.scaleFactor.toDouble()) / ln(2.0)).coerceIn(3.0, 18.0)
+            zoom = (zoom + ln(d.scaleFactor.toDouble()) / ln(2.0)).coerceIn(3.0, 19.0)
             invalidate(); return true
         }
     })

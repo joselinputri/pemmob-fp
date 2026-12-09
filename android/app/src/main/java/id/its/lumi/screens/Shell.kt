@@ -222,7 +222,8 @@ class HomeTab(act: MainActivity, private val shell: ShellScreen) : Screen(act) {
 
     private fun renderHero(): Unit = act.run {
         val s = AppState.session
-        val kind = if (s == null) "idle" else "active"
+        // Karakter ikut jadi kunci supaya maskot di Beranda langsung berganti setelah disimpan di Profil.
+        val kind = (if (s == null) "idle" else "active") + "|" + AppState.profile.character
         if (kind == heroKind) return@run
         heroKind = kind
         heroHost.removeAllViews()
@@ -249,9 +250,9 @@ class HomeTab(act: MainActivity, private val shell: ShellScreen) : Screen(act) {
                     addView(r.flp(MATCH, MATCH))
                     addView(vbox {
                         gravity = Gravity.CENTER
-                        addView(text(s.destinationName ?: "Perjalanan aktif", T.SUB, C.MUTED))
+                        addView(text(s.destinationName ?: "Perjalanan aktif", T.SUB, C.MUTED) { gravity = Gravity.CENTER })
                         addView(cd.lp(WRAP, WRAP, top = 2))
-                        addView(text("sampai \"Kamu aman?\"", T.SMALL, C.MUTED))
+                        addView(text("sampai \"Kamu aman?\"", T.SMALL, C.MUTED) { gravity = Gravity.CENTER })
                     }.flp(MATCH, MATCH, Gravity.CENTER))
                 }.lp(size, size))
                 addView(button("Lihat perjalanan", Btn.WHITE) { act.push(SessionScreen(act)) }.lp(WRAP, WRAP, top = 16))
