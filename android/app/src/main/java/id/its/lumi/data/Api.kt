@@ -65,7 +65,12 @@ class Api(private val store: SecureStore) {
         if (res.status == 401 && Env.hasSupabase && !retried && refresh()) return send(method, path, body, query, true)
         val json = runCatching { JSONObject(res.body) }.getOrElse { JSONObject() }
         if (res.status >= 400) {
-            throw ApiException(res.status, json.optString("error", "Permintaan gagal (${res.status})."), json.optString("reason").ifEmpty { null })
+            val fallback = when (res.status) {
+                429 -> "Terlalu banyak percobaan. SOS tetap aktif. Coba lagi beberapa menit lagi."
+                403 -> "Ditolak. Periksa lagi isianmu."
+                else -> "Permintaan gagal (${res.status})."
+            }
+            throw ApiException(res.status, json.optString("error").ifEmpty { fallback }, json.optString("reason").ifEmpty { null })
         }
         return json
     }

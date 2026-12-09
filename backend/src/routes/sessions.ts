@@ -275,7 +275,6 @@ sessionRoutes.post('/sessions/:id/trigger-sos', requireAuth, async (c) => {
 
 /** 429 + sisa waktu kunci. SOS tidak diubah: tetap aktif selama terkunci. */
 function pinLocked(c: Context, secondsLeft: number) {
-  c.header('Retry-After', String(secondsLeft));
   return c.json({ error: pinLockedMessage(secondsLeft), locked: true, retry_after_seconds: secondsLeft }, 429);
 }
 

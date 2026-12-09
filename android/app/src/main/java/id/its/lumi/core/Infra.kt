@@ -64,8 +64,12 @@ object Http {
         try {
             if (body != null) conn.outputStream.use { it.write(body) }
             val code = conn.responseCode
-            val stream = if (code >= 400) conn.errorStream else conn.inputStream
-            val text = stream?.bufferedReader()?.use { it.readText() } ?: ""
+            // Status sudah diterima: kalau isi balasan gagal dibaca, tetap kembalikan statusnya
+            // (mis. 429 "PIN terkunci") supaya app tidak salah bilang "Koneksi terputus".
+            val text = try {
+                val stream = if (code >= 400) conn.errorStream else conn.inputStream
+                stream?.bufferedReader()?.use { it.readText() } ?: ""
+            } catch (e: IOException) { "" }
             return Res(code, text)
         } catch (e: java.net.HttpRetryException) {
             // POST dengan body (mode streaming) + balasan 401 (token login kedaluwarsa, ~1 jam):
