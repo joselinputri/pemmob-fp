@@ -75,7 +75,7 @@ object AppState {
     private fun restoreSession(s: Session, url: String) {
         session = s; shareUrl = url; checkInDeadline = null
         s.expectedArrivalAt?.let { etaWindowMs = maxOf(15 * 60_000L, it - System.currentTimeMillis()) }
-        startTimers()
+        startTimers(locateNow = true)
         if (s.isSos && profile.consentAudio && !recorder.isRecording) recorder.start(s.id)
     }
 
@@ -156,8 +156,10 @@ object AppState {
             val s = session ?: return
             location.current(withAddress = false) { f ->
                 if (f != null) {
+                    val first = lastFix == null
                     lastFix = f
                     Async.bg { api.sendLocation(s.id, f.lat, f.lng, f.accuracy) }
+                    if (first) notifyChanged() // layar SOS menampilkan alamat begitu lokasi pertama didapat
                 }
             }
             Async.main.postDelayed(this, 30_000)
@@ -182,9 +184,10 @@ object AppState {
         }
     }
 
-    private fun startTimers() {
+    /** [locateNow]: ambil lokasi segera (dipakai saat sesi dipulihkan, supaya alamat SOS tidak kosong). */
+    private fun startTimers(locateNow: Boolean = false) {
         stopTimers()
-        Async.main.postDelayed(heartbeat, 30_000)
+        if (locateNow) Async.main.post(heartbeat) else Async.main.postDelayed(heartbeat, 30_000)
         Async.main.post(watchdog)
     }
 
