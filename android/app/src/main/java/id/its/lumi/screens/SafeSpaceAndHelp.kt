@@ -31,6 +31,7 @@ import id.its.lumi.core.pressable
 import id.its.lumi.core.scroll
 import id.its.lumi.core.shape
 import id.its.lumi.core.text
+import id.its.lumi.core.toast
 import id.its.lumi.core.vbox
 import id.its.lumi.data.Hotline
 import id.its.lumi.data.Place
@@ -181,9 +182,12 @@ class DiaryScreen(act: MainActivity, private val mood: Int) : Screen(act) {
             saved = true
             AppState.addDiary(AppState.Entry(System.currentTimeMillis(), mood, text))
             // Pendamping AI hanya kalau pengguna setuju; teks tidak disimpan server.
-            if (!AppState.profile.consentAiDiary) { act.pop(); return@button }
+            if (!AppState.profile.consentAiDiary) { act.toast("Catatan tersimpan."); act.pop(); return@button }
+            // Balasan AI butuh beberapa detik: beri tanda supaya pengguna tidak mengira tombolnya tidak bekerja.
+            act.toast("Tersimpan. Lumi sedang membaca tulisanmu\u2026")
             Async.run({ AppState.api.diarySupport(text) }) { r ->
-                val s = r.getOrNull() ?: return@run act.pop()
+                val s = r.getOrNull()
+                if (s == null) { act.toast("Catatan tersimpan, tapi balasan Lumi belum bisa dimuat. Cek koneksi."); act.pop(); return@run }
                 f.visibility = View.GONE
                 result.addView(act.card(if (s.isCrisis) C.LILAC_BG else C.SAFE_BG) { addView(act.text(s.reply, T.BODY)) }.lp(top = 8).enter(0))
                 s.contacts.forEachIndexed { i, h -> result.addView(hotlineCard(h).lp(top = 8).enter(i + 1)) }

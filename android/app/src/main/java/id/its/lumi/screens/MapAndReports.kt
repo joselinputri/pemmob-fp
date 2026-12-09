@@ -137,6 +137,7 @@ class MapTab(act: MainActivity) : Screen(act) {
         act.withLocation {
             AppState.location.current(withAddress = false) { f ->
                 if (f != null) { center = f; map.me = doubleArrayOf(f.lat, f.lng); map.moveTo(f.lat, f.lng, 15.0) }
+                else act.toast("Lokasi belum diizinkan atau GPS mati. Peta menampilkan pusat Surabaya.")
                 load()
             }
         }

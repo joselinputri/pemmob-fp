@@ -148,8 +148,22 @@ gamificationRoutes.put('/gamification/character', requireAuth, zValidator('json'
     color: body.color,
     accessories,
   };
-  await supabase.from('profiles').update({ character_config: updated }).eq('id', userId);
-  return c.json({ character_config: updated });
+  // Jangan pura-pura berhasil: kalau update gagal (atau tidak ada baris yang berubah), kembalikan error.
+  const { data: saved, error: upErr } = await supabase
+    .from('profiles')
+    .update({ character_config: updated })
+    .eq('id', userId)
+    .select('character_config')
+    .maybeSingle();
+  if (upErr) {
+    console.error('[character] update gagal:', upErr.message);
+    return c.json({ error: `Karakter gagal disimpan: ${upErr.message}` }, 500);
+  }
+  if (!saved) {
+    console.error('[character] tidak ada baris profil untuk user', userId);
+    return c.json({ error: 'Karakter gagal disimpan: profil tidak ditemukan.' }, 404);
+  }
+  return c.json({ character_config: saved.character_config ?? updated });
 });
 
 // POST /api/gamification/shop/buy/:accessoryId - Unlock accessory with points

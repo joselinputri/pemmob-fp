@@ -82,6 +82,10 @@
           if (!marker) marker = L.marker(latLng).addTo(map);
           else marker.setLatLng(latLng);
           map.setView(latLng, 16);
+        } else if (marker) {
+          // Perjalanan selesai: server berhenti membagikan lokasi, jadi titik lama juga dihapus dari peta.
+          map.removeLayer(marker);
+          marker = null;
         }
       } catch (e) {
         document.getElementById('title').textContent = 'Link tidak valid atau sudah kedaluwarsa.';
