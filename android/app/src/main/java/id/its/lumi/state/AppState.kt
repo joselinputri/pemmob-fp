@@ -207,7 +207,9 @@ object AppState {
             val due = nextPromptAt
             val deadline = checkInDeadline
             if (deadline == null && due != null && now > due) {
-                checkInDeadline = now + CHECK_IN_GRACE_MS
+                // Dihitung dari batas check-in, bukan dari sekarang: menutup lalu membuka app
+                // tidak mengulang 60 detik. Kalau sudah lewat, SOS langsung terkirim di tick berikutnya.
+                checkInDeadline = due + CHECK_IN_GRACE_MS
                 notifyChanged()
             } else if (deadline != null && now > deadline) {
                 checkInDeadline = null
