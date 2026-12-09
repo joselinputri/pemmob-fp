@@ -184,15 +184,25 @@ object AppState {
     val promptWindowMs: Long
         get() = session?.let { if (it.mode == Mode.TAHAN_FREEZE) it.intervalMinutes * 60_000L else etaWindowMs } ?: 0L
 
+    private fun near(a: Fix, b: Fix): Boolean {
+        val d = FloatArray(1)
+        android.location.Location.distanceBetween(a.lat, a.lng, b.lat, b.lng, d)
+        return d[0] < 150f
+    }
+
     private val heartbeat = object : Runnable {
         override fun run() {
             val s = session ?: return
-            location.current(withAddress = false) { f ->
-                if (f != null) {
-                    val first = lastFix == null
+            // Alamat ikut diambil: layar SOS membacakan alamat ke 112, jangan sampai jadi angka koordinat.
+            location.current(withAddress = true) { got ->
+                if (got != null) {
+                    val prev = lastFix
+                    // Geocoder kadang gagal: pakai alamat sebelumnya kalau posisinya masih berdekatan (< 150 m).
+                    val f = if (got.address == null && prev?.address != null && near(prev, got)) got.copy(address = prev.address) else got
+                    val changed = prev == null || prev.address != f.address
                     lastFix = f
-                    Async.bg { api.sendLocation(s.id, f.lat, f.lng, f.accuracy) }
-                    if (first) notifyChanged() // alamat di layar langsung terisi begitu lokasi pertama didapat
+                    Async.bg { api.sendLocation(s.id, f.lat, f.lng, f.accuracy, f.address) }
+                    if (changed) notifyChanged()
                 }
             }
             Async.main.postDelayed(this, 30_000)

@@ -106,9 +106,10 @@ class Api(private val store: SecureStore) {
         return Session.from(j.getJSONObject("session")) to j.getString("share_url")
     }
 
-    fun sendLocation(id: String, lat: Double, lng: Double, accuracy: Float?) {
+    fun sendLocation(id: String, lat: Double, lng: Double, accuracy: Float?, address: String? = null) {
         val b = JSONObject().put("lat", lat).put("lng", lng)
         accuracy?.let { b.put("accuracy", it.toDouble()) }
+        address?.take(250)?.let { b.put("address", it) } // halaman pantau ikut menampilkan alamat terbaru
         send("POST", "/api/sessions/$id/location", b)
     }
 
