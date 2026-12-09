@@ -39,8 +39,11 @@ object AppState {
     var contacts: List<Contact> = emptyList(); private set
     val onboarded get() = contacts.isNotEmpty()
 
-    var session: Session? = null; private set
-    var shareUrl: String? = null; private set
+    // Disimpan di HP setiap berubah, supaya perjalanan/SOS tidak hilang kalau app ditutup (BUG-24).
+    var session: Session? = null
+        private set(v) { field = v; persistSession() }
+    var shareUrl: String? = null
+        private set(v) { field = v; persistSession() }
     var lastFix: Fix? = null
 
     /** Batas waktu menjawab "Kamu aman?". Null = tidak ada pertanyaan aktif. */
@@ -56,6 +59,43 @@ object AppState {
         contactsDb = ContactsDb(ctx)
         // Kontak dari SQLite dulu: tetap tersedia walau server tidak bisa dihubungi.
         contacts = runCatching { contactsDb.all() }.getOrDefault(emptyList())
+        restoreLocalSession()
+    }
+
+    // ---------------- Simpan & pulihkan perjalanan di HP (bukan dari server) ----------------
+    private const val SESSION_KEY = "active_session_v1"
+    /** Perjalanan yang tidak disentuh lebih dari 6 jam dianggap sisa lama dan dibuang. */
+    private const val SESSION_MAX_AGE_MS = 6 * 60 * 60_000L
+
+    private fun persistSession() {
+        if (!::store.isInitialized) return
+        val s = session ?: return store.remove(SESSION_KEY)
+        val j = JSONObject()
+            .put("id", s.id).put("mode", s.mode.api).put("status", s.status)
+            .put("dest", s.destinationName ?: "").put("eta", s.expectedArrivalAt ?: 0L)
+            .put("next", s.nextCheckInAt ?: 0L).put("interval", s.intervalMinutes)
+            .put("url", shareUrl ?: "").put("at", System.currentTimeMillis())
+        store.put(SESSION_KEY, j.toString())
+    }
+
+    /**
+     * Hanya perjalanan yang dimulai di HP ini dan belum diakhiri yang dipulihkan, jadi sesi tes
+     * lama di server tidak ikut muncul. Hitung mundur lanjut seperti biasa: kalau batas check-in
+     * sudah lewat, "Kamu aman?" muncul dan SOS terkirim kalau tidak dijawab.
+     */
+    private fun restoreLocalSession() {
+        val j = runCatching { store.get(SESSION_KEY)?.let { JSONObject(it) } }.getOrNull() ?: return
+        val now = System.currentTimeMillis()
+        if (now - j.optLong("at") > SESSION_MAX_AGE_MS) return store.remove(SESSION_KEY)
+        val s = Session(
+            j.getString("id"), Mode.parse(j.optString("mode")), j.optString("status", "active"),
+            j.optString("dest").ifEmpty { null }, j.optLong("eta").takeIf { it > 0 },
+            j.optLong("next").takeIf { it > 0 }, j.optInt("interval", 20),
+        )
+        session = s
+        shareUrl = j.optString("url").ifEmpty { null }
+        s.expectedArrivalAt?.let { etaWindowMs = maxOf(15 * 60_000L, it - now) }
+        startTimers(locateNow = true)
     }
 
     fun bootstrap() {
@@ -144,8 +184,10 @@ object AppState {
             val s = session ?: return
             location.current(withAddress = false) { f ->
                 if (f != null) {
+                    val first = lastFix == null
                     lastFix = f
                     Async.bg { api.sendLocation(s.id, f.lat, f.lng, f.accuracy) }
+                    if (first) notifyChanged() // alamat di layar langsung terisi begitu lokasi pertama didapat
                 }
             }
             Async.main.postDelayed(this, 30_000)
@@ -170,9 +212,10 @@ object AppState {
         }
     }
 
-    private fun startTimers() {
+    /** [locateNow]: ambil lokasi segera (saat perjalanan dipulihkan, supaya alamat tidak kosong). */
+    private fun startTimers(locateNow: Boolean = false) {
         stopTimers()
-        Async.main.postDelayed(heartbeat, 30_000)
+        if (locateNow) Async.main.post(heartbeat) else Async.main.postDelayed(heartbeat, 30_000)
         Async.main.post(watchdog)
     }
 
