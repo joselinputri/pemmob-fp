@@ -125,7 +125,6 @@ class OnboardingScreen(act: MainActivity) : Screen(act) {
         progress.removeAllViews()
         for (i in 0 until 3) progress.addView(View(this).apply { background = shape(if (i <= p) C.PRIMARY else C.BG, dp(9).toFloat()) }.lp(0, dp(6), 1f, start = 3, end = 3))
         val content = scroll(vbox(24, 24) { pageContent(p) })
-        (form.view.parent as? android.view.ViewGroup)?.removeView(form.view)
         host.removeAllViews()
         host.addView(content.flp(MATCH, MATCH))
         if (motionOn()) {
@@ -147,7 +146,7 @@ class OnboardingScreen(act: MainActivity) : Screen(act) {
             1 -> {
                 addView(text("Siapa yang perlu tahu saat kamu butuh bantuan?", T.H1))
                 addView(text("1 sampai 3 orang. Mereka cukup membuka link, tidak perlu memasang Lumi.", T.BODY, C.MUTED).lp(top = 6, bottom = 20))
-                addView(form.view)
+                addView(form.view.also { (it.parent as? android.view.ViewGroup)?.removeView(it) })
                 nextBtn = button("Lanjut") { if (contacts.isEmpty()) toast("Isi minimal satu kontak dengan nomor yang benar.") else show(2) }
                     .apply { alpha = if (contacts.isEmpty()) 0.4f else 1f }
                 addView(nextBtn!!.lp(top = 20))
@@ -350,7 +349,7 @@ class CharacterScreen(act: MainActivity) : Screen(act) {
             background = shape(if (selected) C.BAND else C.BG, dp(20).toFloat(), if (selected) C.PRIMARY else C.LINE, dp(if (selected) 2 else 1))
             addView(vbox(6, 10) {
                 gravity = Gravity.CENTER_HORIZONTAL
-                addView(art())
+                addView(art().also { it.isClickable = false; it.isLongClickable = false })
                 addView(text(label, T.LABEL, if (locked) C.MUTED else C.INK) { gravity = Gravity.CENTER; maxLines = 1 }.lp(WRAP, WRAP, top = 6))
                 alpha = if (locked) 0.55f else 1f
             }.flp(MATCH, WRAP))

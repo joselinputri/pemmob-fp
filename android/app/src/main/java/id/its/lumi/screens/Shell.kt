@@ -210,7 +210,7 @@ class HomeTab(act: MainActivity, private val shell: ShellScreen) : Screen(act) {
             weekHost.addView(vbox {
                 gravity = Gravity.CENTER_HORIZONTAL
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                addView(text(DAYS[i], T.LABEL, C.MUTED))
+                addView(text(DAYS[i], T.LABEL, C.MUTED) { gravity = Gravity.CENTER }.lp(MATCH, WRAP))
                 addView(text("${d.dayOfMonth}", T.SUB) {
                     gravity = Gravity.CENTER
                     if (isToday) background = circle(C.BG, C.PRIMARY, dp(2))
@@ -235,9 +235,9 @@ class HomeTab(act: MainActivity, private val shell: ShellScreen) : Screen(act) {
                     gravity = Gravity.CENTER
                     background = circle(C.BG)
                     elevation = dp(6).toFloat()
-                    addView(myLumi(context).lp(size / 2, size / 2))
-                    addView(text("Mau pulang?", T.TITLE))
-                    addView(text("Lumi temani sampai kamu tiba.", T.BODY, C.MUTED) { gravity = Gravity.CENTER }.lp(WRAP, WRAP, top = 2))
+                    addView(myLumi(context).lp(size * 2 / 5, size * 2 / 5))
+                    addView(text("Mau pulang?", T.TITLE) { gravity = Gravity.CENTER }.lp(size - dp(56), WRAP))
+                    addView(text("Lumi temani sampai kamu tiba.", T.BODY, C.MUTED) { gravity = Gravity.CENTER; setLineSpacing(0f, 1.1f) }.lp(size - dp(56), WRAP, top = 2))
                 }.lp(size, size).enter(0))
                 addView(button("Mulai Pulang Aman", Btn.WHITE) { act.push(StartTripScreen(act)) }.lp(WRAP, WRAP, top = 16).enter(1))
             } else {

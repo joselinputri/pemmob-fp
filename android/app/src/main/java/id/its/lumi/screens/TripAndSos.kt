@@ -153,8 +153,8 @@ class SessionScreen(act: MainActivity) : Screen(act) {
                     gravity = Gravity.CENTER
                     // Karakter boleh menemani Pulang Aman (bukan di layar SOS).
                     addView(myLumi(context).lp(size / 3, size / 3))
-                    addView(countdown!!)
-                    addView(text(if (freeze) "sampai check-in" else "perkiraan sampai", T.BODY, C.MUTED))
+                    addView(countdown!!.apply { gravity = Gravity.CENTER })
+                    addView(text(if (freeze) "sampai check-in" else "perkiraan sampai", T.BODY, C.MUTED) { gravity = Gravity.CENTER })
                 }.flp(MATCH, MATCH, Gravity.CENTER))
             }.lp(size, size, gravity = Gravity.CENTER_HORIZONTAL, top = 4))
             addView(scroll(vbox(24, 24) {

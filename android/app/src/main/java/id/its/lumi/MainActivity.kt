@@ -63,7 +63,6 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Fonts.load(this)
-        edgeToEdge()
         val statusId = resources.getIdentifier("status_bar_height", "dimen", "android")
         topInset = if (statusId > 0) resources.getDimensionPixelSize(statusId) else dp(24)
         host = FrameLayout(this)
@@ -86,6 +85,7 @@ class MainActivity : Activity() {
             }
         }
         setContentView(root)
+        edgeToEdge()
         checkIn = CheckInOverlay(this, overlayHost)
         shake = ShakeDetector(this) { if (AppState.onboarded && AppState.session?.isSos != true) push(SosCountdownScreen(this, "shake")) }
         pendingAction = intent?.action
