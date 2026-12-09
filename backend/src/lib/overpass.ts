@@ -1,3 +1,5 @@
+import { SURABAYA_PLACES } from '../data/surabayaPlaces.js';
+
 export interface OfficialHotline {
   name: string;
   category: 'hotline' | 'rsj' | 'satgas' | 'konselor';
@@ -178,4 +180,29 @@ export async function fetchOsmEmergencyPlaces(
   } catch {
     return [];
   }
+}
+
+function distanceM(aLat: number, aLng: number, bLat: number, bLng: number): number {
+  const R = 6371000;
+  const toRad = (d: number) => (d * Math.PI) / 180;
+  const dLat = toRad(bLat - aLat);
+  const dLng = toRad(bLng - aLng);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(aLat)) * Math.cos(toRad(bLat)) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+}
+
+/** Tempat darurat terdekat dari salinan data OSM Surabaya (dipakai saat Overpass gagal). */
+export function nearestFromSnapshot(
+  lat: number,
+  lng: number,
+  radiusMeters = 5000,
+  limit = 30,
+  places: OsmPlace[] = SURABAYA_PLACES
+): OsmPlace[] {
+  return places
+    .map((p) => ({ p, d: distanceM(lat, lng, p.lat, p.lng) }))
+    .filter((x) => x.d <= radiusMeters)
+    .sort((a, b) => a.d - b.d)
+    .slice(0, limit)
+    .map((x) => x.p);
 }

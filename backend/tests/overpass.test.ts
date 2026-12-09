@@ -35,3 +35,14 @@ test('Overpass: semua server gagal -> daftar kosong, tidak melempar error', asyn
     globalThis.fetch = realFetch;
   }
 });
+
+test('Cadangan snapshot: urut dari yang terdekat dan dibatasi radius', async () => {
+  const { nearestFromSnapshot } = await import('../src/lib/overpass.js');
+  const snap = [
+    { name: 'Jauh', category: 'rs_igd' as const, lat: -7.40, lng: 112.79 },
+    { name: 'Dekat', category: 'polsek' as const, lat: -7.2825, lng: 112.795 },
+    { name: 'Sedang', category: 'damkar' as const, lat: -7.30, lng: 112.795 },
+  ];
+  const r = nearestFromSnapshot(-7.2819, 112.7949, 5000, 30, snap);
+  assert.deepEqual(r.map((p) => p.name), ['Dekat', 'Sedang']);
+});

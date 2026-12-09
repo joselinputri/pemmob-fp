@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import { isSupabaseConfigured } from '../config/env.js';
 import { getSupabaseAdmin } from '../lib/supabase.js';
-import { fetchOsmEmergencyPlaces, OFFICIAL_HOTLINES } from '../lib/overpass.js';
+import { fetchOsmEmergencyPlaces, nearestFromSnapshot, OFFICIAL_HOTLINES } from '../lib/overpass.js';
 
 export const directoryRoutes = new Hono();
 
@@ -37,6 +37,12 @@ directoryRoutes.get('/directory/nearby', async (c) => {
   }
 
   const osmPlaces = await fetchOsmEmergencyPlaces(lat, lng, radius);
+  if (osmPlaces.length === 0) {
+    // Overpass publik sering menolak server cloud: pakai salinan data OSM Surabaya.
+    const snap = nearestFromSnapshot(lat, lng, radius);
+    const snapFiltered = category ? snap.filter((p) => p.category === category) : snap;
+    return c.json({ places: snapFiltered, source: 'osm_snapshot' });
+  }
   const filtered = category ? osmPlaces.filter((p) => p.category === category) : osmPlaces;
 
   // Cache into Supabase asynchronously if configured
