@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../src/app.js';
-import { hashPin, verifyPin, memoryStore, afterWrongPin, pinLockSecondsLeft, isOverdue } from '../src/lib/store.js';
+import { hashPin, verifyPin, memoryStore, afterWrongPin, pinLockSecondsLeft } from '../src/lib/store.js';
 
 const app = createApp();
 const headers = {
@@ -310,78 +310,4 @@ test('Character: new shape accepted; locked or duplicate-slot accessories reject
   assert.equal((await put({ name: 'A', shape: 'round_lantern', color: '#FFE08A', accessories: ['aura_firefly'] })).status, 400); // streak 0
   assert.equal((await put({ name: 'A', shape: 'round_lantern', color: '#FFE08A', accessories: ['bow_ribbon', 'leaf_sprout'] })).status, 400);
   assert.equal((await put({ name: 'A', shape: 'round_lantern', color: '#FFE08A', accessories: ['crown_admin'] })).status, 400);
-});
-
-// ---------------------------------------------------------------------------
-// BUG-24: perjalanan dipulihkan setelah app dimatikan + dead-man switch di server
-// ---------------------------------------------------------------------------
-const tripUser = { 'Content-Type': 'application/json', 'x-demo-user-id': 'trip-user-24' };
-
-test('Active session is restored after the app is killed', async () => {
-  const none = await app.request('/api/sessions/active', { headers: tripUser });
-  assert.equal(((await none.json()) as { session: unknown }).session, null);
-
-  const start = await app.request('/api/sessions/start', {
-    method: 'POST',
-    headers: tripUser,
-    body: JSON.stringify({ mode: 'tahan_freeze', cancel_pin: '4321', lat: -7.28, lng: 112.79, check_in_interval_minutes: 5 }),
-  });
-  const { session } = (await start.json()) as { session: { id: string } };
-  const res = await app.request('/api/sessions/active', { headers: tripUser });
-  const body = (await res.json()) as { session: { id: string; status: string; cancel_pin_hash?: string }; share_url: string };
-  assert.equal(body.session.id, session.id);
-  assert.equal(body.session.status, 'active');
-  assert.equal(body.session.cancel_pin_hash, undefined);
-  assert.match(body.share_url, /token=/);
-
-  // Orang lain tidak melihat sesi ini
-  const other = await app.request('/api/sessions/active', { headers: otherUser });
-  assert.notEqual(((await other.json()) as { session: { id: string } | null }).session?.id, session.id);
-});
-
-test('Missed check-in escalates to SOS on the server even if the app is dead', async () => {
-  const start = await app.request('/api/sessions/start', {
-    method: 'POST',
-    headers: tripUser,
-    body: JSON.stringify({ mode: 'tahan_freeze', cancel_pin: '4321', lat: -7.28, lng: 112.79, check_in_interval_minutes: 5 }),
-  });
-  const { session } = (await start.json()) as { session: { id: string; share_token: string } };
-  const m = memoryStore.sessions.get(session.id)!;
-
-  // Belum lewat batas: kontak melihat status aktif
-  let share = (await (await app.request(`/api/share/${m.share_token}`)).json()) as { status: string };
-  assert.equal(share.status, 'active');
-
-  // App mati, check-in lewat 10 menit tanpa jawaban
-  m.next_check_in_at = new Date(Date.now() - 10 * 60_000).toISOString();
-  share = (await (await app.request(`/api/share/${m.share_token}`)).json()) as { status: string };
-  assert.equal(share.status, 'sos_triggered');
-  assert.equal(memoryStore.sessions.get(session.id)?.trigger_source, 'dead_man_switch_server');
-
-  const active = (await (await app.request('/api/sessions/active', { headers: tripUser })).json()) as { session: { status: string } };
-  assert.equal(active.session.status, 'sos_triggered');
-});
-
-test('Pulang Aman: answering safe after ETA extends it, so no false SOS', async () => {
-  const start = await app.request('/api/sessions/start', {
-    method: 'POST',
-    headers: tripUser,
-    body: JSON.stringify({ mode: 'pulang_aman', lat: -7.28, lng: 112.79, expected_arrival_minutes: 10 }),
-  });
-  const { session } = (await start.json()) as { session: { id: string } };
-  const m = memoryStore.sessions.get(session.id)!;
-  m.expected_arrival_at = new Date(Date.now() - 60_000).toISOString(); // perkiraan tiba baru lewat
-  const ci = await app.request(`/api/sessions/${session.id}/checkin`, { method: 'POST', headers: tripUser });
-  const body = (await ci.json()) as { expected_arrival_at: string };
-  assert.ok(Date.parse(body.expected_arrival_at) > Date.now() + 14 * 60_000);
-  assert.equal(isOverdue(m as never, Date.now() + 5 * 60_000), false);
-});
-
-test('Old abandoned test sessions are never escalated', () => {
-  const now = Date.now();
-  const old = { status: 'active', mode: 'tahan_freeze', next_check_in_at: new Date(now - 13 * 3600_000).toISOString(), created_at: new Date(now - 14 * 3600_000).toISOString() };
-  assert.equal(isOverdue(old, now), false);
-  const recent = { ...old, created_at: new Date(now - 30 * 60_000).toISOString(), next_check_in_at: new Date(now - 4 * 60_000).toISOString() };
-  assert.equal(isOverdue(recent, now), true);
-  assert.equal(isOverdue({ ...recent, next_check_in_at: new Date(now - 2 * 60_000).toISOString() }, now), false); // masih dalam jeda 3 menit
 });

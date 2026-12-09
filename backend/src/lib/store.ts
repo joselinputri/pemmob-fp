@@ -207,23 +207,3 @@ export function pinLockedMessage(secondsLeft: number): string {
   const m = Math.max(1, Math.ceil(secondsLeft / 60));
   return `Terlalu banyak PIN salah. SOS tetap aktif. Coba lagi dalam ${m} menit.`;
 }
-
-
-/**
- * Dead-man switch di server. Batas check-in (Tahan-Freeze) atau perkiraan tiba (Pulang Aman)
- * yang lewat lebih dari SERVER_GRACE_MS tanpa jawaban dianggap darurat, walaupun app di HP
- * sudah dimatikan. Sesi yang lebih tua dari RESTORE_WINDOW_MS diabaikan (sisa tes lama).
- */
-export const SERVER_GRACE_MS = 3 * 60_000;
-export const RESTORE_WINDOW_MS = 12 * 60 * 60_000;
-
-export function isOverdue(
-  s: { status: string; mode: string; next_check_in_at?: string | null; expected_arrival_at?: string | null; created_at?: string | null },
-  now = Date.now()
-): boolean {
-  if (s.status !== 'active') return false;
-  if (s.created_at && now - Date.parse(s.created_at) > RESTORE_WINDOW_MS) return false;
-  const deadline = s.mode === 'tahan_freeze' ? s.next_check_in_at : s.mode === 'pulang_aman' ? s.expected_arrival_at : null;
-  if (!deadline) return false;
-  return now > Date.parse(deadline) + SERVER_GRACE_MS;
-}
