@@ -301,6 +301,16 @@ object Launch {
         ctx.startActivity(Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:$to")).putExtra("sms_body", body))
     }
 
+    /** Buka lokasi di aplikasi peta (Intent implisit geo:). Tanpa app peta: buka OpenStreetMap di browser. */
+    fun mapsTo(ctx: Context, lat: Double, lng: Double, label: String) {
+        val geo = Intent(Intent.ACTION_VIEW, Uri.parse("geo:$lat,$lng?q=$lat,$lng(${Uri.encode(label)})"))
+        try {
+            ctx.startActivity(geo)
+        } catch (_: android.content.ActivityNotFoundException) {
+            ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.openstreetmap.org/?mlat=$lat&mlon=$lng#map=17/$lat/$lng")))
+        }
+    }
+
     fun whatsapp(ctx: Context, c: Contact, body: String) {
         ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/${intlPhone(c.phone)}?text=${Uri.encode(body)}")))
     }

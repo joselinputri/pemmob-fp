@@ -406,9 +406,15 @@ class HelpTab(act: MainActivity) : Screen(act) {
                     addView(text(p.name, T.SUB))
                     addView(text(listOfNotNull(label, p.address, p.phone).joinToString(" · "), T.SMALL, C.MUTED))
                 }.lp(0, WRAP, 1f))
+                // Ada nomor: tombol telepon terpisah. Kartunya sendiri selalu membuka arah di aplikasi peta.
+                if (p.phone != null) addView(icon(Ic.CALL, 24f, C.PRIMARY).apply {
+                    contentDescription = "Telepon ${p.name}"
+                    pressable { Launch.dial(act, p.phone) }
+                }.lp(dp(48), dp(48)))
+                addView(icon(Ic.DIRECTIONS, 24f, C.PRIMARY).apply { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }.lp(dp(40), dp(48)))
             })
-            contentDescription = p.name
-            if (p.phone != null) pressable { Launch.dial(act, p.phone) }
+            contentDescription = "${p.name}. Ketuk untuk membuka arah di aplikasi peta."
+            pressable { Launch.mapsTo(act, p.lat, p.lng, p.name) }
         }
     }
 }

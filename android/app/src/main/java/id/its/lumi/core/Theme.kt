@@ -82,6 +82,7 @@ object Ic {
     const val HELP_OUTLINE = "\uE8FD"
     const val ARROW_BACK = "\uE5C4"
     const val CHEVRON_RIGHT = "\uE5CC"
+    const val DIRECTIONS = "\uE52E"
     const val ADD = "\uE145"
     const val DELETE_FOREVER = "\uE92B"
     const val CHAT = "\uE0B7"
