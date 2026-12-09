@@ -100,7 +100,12 @@ object AppState {
 
     fun bootstrap() {
         Async.run({ api.profile() }) { r ->
-            r.onSuccess { (p, c) -> profile = p; contacts = syncLocal(c); bootError = null }
+            r.onSuccess { (p, c) ->
+                profile = p; contacts = syncLocal(c); bootError = null
+                // SOS yang dipulihkan setelah app ditutup: lanjutkan rekam bukti kalau sudah disetujui.
+                val s = session
+                if (s != null && s.isSos && p.consentAudio && !recorder.isRecording) recorder.start(s.id)
+            }
                 .onFailure { bootError = if (it is ApiException) it.userMessage else "Lumi belum tersambung. Tombol 112 tetap bisa dipakai." }
             ready = true
             notifyChanged()
