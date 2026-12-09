@@ -175,7 +175,10 @@ class HomeTab(act: MainActivity, private val shell: ShellScreen) : Screen(act) {
             addView(text(body, T.SMALL, C.MUTED).lp(top = 4))
             contentDescription = title
             pressable(go)
-        }.lp(dp(156), dp(196), end = 12).enter(i)
+            // Tinggi minimal 196dp, tapi boleh memanjang kalau teks butuh lebih (font HP besar).
+            // Semua kartu MATCH: LinearLayout menyamakan tingginya dengan kartu tertinggi.
+            minimumHeight = dp(196)
+        }.lp(dp(156), MATCH, end = 12).enter(i)
     }
 
     override fun refresh() {
