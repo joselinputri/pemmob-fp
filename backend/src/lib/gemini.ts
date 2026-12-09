@@ -44,11 +44,15 @@ const URGENCIES: ReportUrgency[] = ['rendah', 'sedang', 'tinggi', 'kritis'];
 const pick = <T extends string>(v: unknown, allowed: T[]): T | undefined =>
   allowed.includes(v as T) ? (v as T) : undefined;
 
-function getModel() {
+/** Batas tunggu Gemini saat memvalidasi laporan. Lewat dari ini pakai skor aturan teknis,
+ *  supaya balasan /api/reports tetap di bawah batas tunggu app (15 detik). */
+export const REPORT_AI_TIMEOUT_MS = 8_000;
+
+function getModel(timeoutMs?: number) {
   const env = getEnv();
   if (!env.GEMINI_API_KEY) return null;
   const genAI = new GoogleGenerativeAI(env.GEMINI_API_KEY);
-  return genAI.getGenerativeModel({ model: env.GEMINI_MODEL });
+  return genAI.getGenerativeModel({ model: env.GEMINI_MODEL }, timeoutMs ? { timeout: timeoutMs } : undefined);
 }
 
 function haversineDistanceRuleScore(input: ReportValidationInput): number {
@@ -100,7 +104,7 @@ export async function validateReportWithAI(input: ReportValidationInput): Promis
   const heuristic = inferCategoryHeuristic(input.description);
   const heuristicBlocked = detectDisallowedTextHeuristic(input.description);
 
-  const model = getModel();
+  const model = getModel(REPORT_AI_TIMEOUT_MS);
   if (!model) {
     const finalScore = heuristicBlocked ? Math.min(baseScore, 25) : baseScore;
     const status: ReportStatus =
@@ -162,7 +166,8 @@ Format JSON:
       containsDisallowedContent: containsDisallowed,
       reason: typeof parsed.reason === 'string' ? parsed.reason.slice(0, 300) : 'Tervalidasi oleh Lumi AI.',
     };
-  } catch {
+  } catch (err) {
+    console.error('[gemini] validasi laporan gagal/lewat batas waktu, pakai aturan teknis:', (err as Error).message);
     const status: ReportStatus =
       baseScore >= 70 ? 'terverifikasi' : baseScore >= 40 ? 'perlu_dicek' : 'diragukan';
     return {
