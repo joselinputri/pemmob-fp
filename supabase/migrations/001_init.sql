@@ -66,6 +66,7 @@ CREATE TABLE IF NOT EXISTS public.safety_sessions (
   last_address TEXT,
   last_location_at TIMESTAMPTZ,
   cancel_pin_hash TEXT,
+  cancel_pin_locked_until TIMESTAMPTZ,
   trigger_source TEXT, -- 'shake', 'power_button', 'widget', 'dead_man_switch', 'secret_code', 'drop_detect', 'manual'
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   ended_at TIMESTAMPTZ
