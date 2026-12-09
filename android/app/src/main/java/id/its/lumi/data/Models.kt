@@ -10,7 +10,8 @@ private fun JSONObject.str(k: String): String? = if (isNull(k) || !has(k)) null 
 private fun JSONObject.time(k: String): Long? = str(k)?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() }
 fun JSONArray?.objects(): List<JSONObject> = if (this == null) emptyList() else (0 until length()).mapNotNull { optJSONObject(it) }
 
-data class Contact(val name: String, val phone: String, val isGuardian: Boolean = true, val allowLiveAudio: Boolean = false) {
+/** [id] = id baris di SQLite lokal (0 kalau belum disimpan di HP); tidak dikirim ke server. */
+data class Contact(val name: String, val phone: String, val isGuardian: Boolean = true, val allowLiveAudio: Boolean = false, val id: Long = 0) {
     fun toJson() = JSONObject().put("name", name).put("phone", phone).put("is_guardian", isGuardian).put("allow_live_audio", allowLiveAudio)
     companion object {
         fun from(j: JSONObject) = Contact(j.optString("name"), j.optString("phone"), j.optBoolean("is_guardian"), j.optBoolean("allow_live_audio"))

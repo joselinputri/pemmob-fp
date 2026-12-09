@@ -224,7 +224,7 @@ class ProfileTab(act: MainActivity) : Screen(act) {
             addView(toggleRow("Mode penyamaran", "Notifikasi memakai nama netral \"Catatan\".", p.disguiseMode) { save(p.copy(disguiseMode = it)) })
         })
         body.addView(button("Hapus semua data", Btn.OUTLINE, Ic.DELETE_FOREVER) {
-            confirm("Hapus semua data?", "Profil, kontak, riwayat perjalanan, rekaman, diary, dan suara telepon palsu dihapus permanen.", "Hapus") {
+            confirm("Hapus semua data?", "Profil, kontak, riwayat perjalanan, rekaman, diary, dan suara telepon palsu dihapus permanen.", "Hapus", danger = true) {
                 AppState.wipeEverything(act) { err -> if (err != null) toast(err) }
             }
         }.lp(top = 24))
@@ -232,18 +232,6 @@ class ProfileTab(act: MainActivity) : Screen(act) {
     }
 
     private fun save(p: id.its.lumi.data.Profile) = AppState.saveProfile(p) { err -> if (err != null) act.toast(err) }
-}
-
-class ContactsScreen(act: MainActivity) : Screen(act) {
-    override fun build(): View = page("Kontak darurat") {
-        var list = AppState.contacts
-        val form = ContactsForm(act, AppState.contacts) { list = it }
-        addView(form.view.lp(top = 8))
-        addView(act.button("Simpan") {
-            if (list.isEmpty()) return@button act.toast("Isi minimal satu kontak dengan nomor yang benar.")
-            AppState.saveProfile(AppState.profile, list) { err -> if (err != null) act.toast(err) else act.pop() }
-        }.lp(top = 12))
-    }
 }
 
 /**

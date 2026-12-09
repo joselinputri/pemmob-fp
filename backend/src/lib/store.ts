@@ -58,6 +58,7 @@ export interface MemorySession {
   last_location_at?: string;
   cancel_pin_hash?: string;
   cancel_pin_attempts?: number;
+  cancel_pin_locked_until?: string;
   trigger_source?: string;
   created_at: string;
   ended_at?: string;
@@ -175,3 +176,34 @@ export function verifyPin(pin: string, stored: string): boolean {
 }
 
 export const MAX_PIN_ATTEMPTS = 5;
+
+/**
+ * Kunci PIN sementara, makin lama tiap ronde salah: 10 menit, 30 menit, lalu 60 menit.
+ * Selama terkunci SOS tetap aktif (sesi tidak diubah), jadi pemaksa tidak bisa
+ * mematikan SOS dengan menebak, dan pengguna yang lupa PIN tidak terjebak selamanya.
+ */
+export const PIN_LOCK_MINUTES = [10, 30, 60];
+
+/** Sisa detik kunci; 0 kalau tidak terkunci. */
+export function pinLockSecondsLeft(lockedUntil: string | null | undefined, now = Date.now()): number {
+  if (!lockedUntil) return 0;
+  const left = Math.ceil((new Date(lockedUntil).getTime() - now) / 1000);
+  return left > 0 ? left : 0;
+}
+
+/**
+ * Hitung status setelah satu PIN salah. `attempts` = total salah sebelumnya.
+ * Tiap kelipatan MAX_PIN_ATTEMPTS memasang kunci sesuai ronde.
+ */
+export function afterWrongPin(attempts: number, now = Date.now()): { attempts: number; lockedUntil: string | null; lockMinutes: number } {
+  const next = attempts + 1;
+  if (next % MAX_PIN_ATTEMPTS !== 0) return { attempts: next, lockedUntil: null, lockMinutes: 0 };
+  const round = next / MAX_PIN_ATTEMPTS - 1;
+  const minutes = PIN_LOCK_MINUTES[Math.min(round, PIN_LOCK_MINUTES.length - 1)];
+  return { attempts: next, lockedUntil: new Date(now + minutes * 60_000).toISOString(), lockMinutes: minutes };
+}
+
+export function pinLockedMessage(secondsLeft: number): string {
+  const m = Math.max(1, Math.ceil(secondsLeft / 60));
+  return `Terlalu banyak PIN salah. SOS tetap aktif. Coba lagi dalam ${m} menit.`;
+}

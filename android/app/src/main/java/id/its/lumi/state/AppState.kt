@@ -8,6 +8,7 @@ import id.its.lumi.core.SecureStore
 import id.its.lumi.core.userMessage
 import id.its.lumi.data.Api
 import id.its.lumi.data.Contact
+import id.its.lumi.data.ContactsDb
 import id.its.lumi.data.Mode
 import id.its.lumi.data.Profile
 import id.its.lumi.data.Session
@@ -25,6 +26,7 @@ object AppState {
     lateinit var store: SecureStore; private set
     lateinit var location: LocationService; private set
     lateinit var recorder: EvidenceRecorder; private set
+    lateinit var contactsDb: ContactsDb; private set
 
     private val listeners = linkedSetOf<() -> Unit>()
     fun listen(l: () -> Unit) { listeners += l }
@@ -45,19 +47,20 @@ object AppState {
     var checkInDeadline: Long? = null; private set
     const val CHECK_IN_GRACE_MS = 60_000L
     private var etaWindowMs = 30 * 60_000L
-    private var pinFails = 0
-    private var pinLockedUntil = 0L
 
     fun init(ctx: Context) {
         store = SecureStore(ctx)
         api = Api(store)
         location = LocationService(ctx)
         recorder = EvidenceRecorder(ctx, api) { notifyChanged() }
+        contactsDb = ContactsDb(ctx)
+        // Kontak dari SQLite dulu: tetap tersedia walau server tidak bisa dihubungi.
+        contacts = runCatching { contactsDb.all() }.getOrDefault(emptyList())
     }
 
     fun bootstrap() {
         Async.run({ api.profile() }) { r ->
-            r.onSuccess { (p, c) -> profile = p; contacts = c; bootError = null }
+            r.onSuccess { (p, c) -> profile = p; contacts = syncLocal(c); bootError = null }
                 .onFailure { bootError = if (it is ApiException) it.userMessage else "Lumi belum tersambung. Tombol 112 tetap bisa dipakai." }
             ready = true
             notifyChanged()
@@ -66,9 +69,47 @@ object AppState {
 
     fun saveProfile(p: Profile, newContacts: List<Contact>? = null, done: (String?) -> Unit) {
         Async.run({ api.saveProfile(p, newContacts) }) { r ->
-            r.onSuccess { (np, nc) -> profile = np; if (newContacts != null) contacts = nc; notifyChanged() }
+            r.onSuccess { (np, nc) -> profile = np; if (newContacts != null) contacts = syncLocal(nc); notifyChanged() }
             done(r.exceptionOrNull()?.userMessage())
         }
+    }
+
+    /** Cerminkan daftar kontak dari server ke SQLite, lalu baca ulang (dengan id lokal). */
+    private fun syncLocal(fromServer: List<Contact>): List<Contact> = runCatching {
+        contactsDb.replaceAll(fromServer)
+        contactsDb.all()
+    }.getOrDefault(fromServer)
+
+    // ---------------- Kontak darurat: CRUD SQLite + sinkron ke server ----------------
+    const val MAX_CONTACTS = 3
+
+    /**
+     * Server dulu (supaya notifikasi SOS ke kontak tetap benar), baru operasi SQLite yang sesuai.
+     * Kalau server gagal, tidak ada yang berubah di HP.
+     */
+    private fun changeContacts(newList: List<Contact>, local: () -> Unit, done: (String?) -> Unit) {
+        Async.run({ api.saveProfile(profile, newList) }) { r ->
+            r.onSuccess { (np, _) ->
+                profile = np
+                runCatching { local() }
+                contacts = runCatching { contactsDb.all() }.getOrDefault(newList)
+                notifyChanged()
+            }
+            done(r.exceptionOrNull()?.userMessage())
+        }
+    }
+
+    fun addContact(c: Contact, done: (String?) -> Unit) {
+        if (contacts.size >= MAX_CONTACTS) return done("Maksimal $MAX_CONTACTS kontak darurat.")
+        changeContacts(contacts + c, { contactsDb.insert(c) }, done)
+    }
+
+    fun updateContact(c: Contact, done: (String?) -> Unit) =
+        changeContacts(contacts.map { if (it.id == c.id) c else it }, { contactsDb.update(c) }, done)
+
+    fun deleteContact(c: Contact, done: (String?) -> Unit) {
+        if (contacts.size <= 1) return done("Minimal 1 kontak darurat. Tambah kontak lain dulu sebelum menghapus yang ini.")
+        changeContacts(contacts.filter { it.id != c.id }, { contactsDb.delete(c.id) }, done)
     }
 
     // ---------------- Pulang Aman / Tahan-Freeze ----------------
@@ -155,23 +196,15 @@ object AppState {
         Async.bg { api.checkIn(s.id) }
     }
 
-    val pinLocked get() = System.currentTimeMillis() < pinLockedUntil
-
-    /** Selesai / batalkan. Tahan-Freeze butuh PIN; backend yang memverifikasi. */
+    /**
+     * Selesai / batalkan. Tahan-Freeze butuh PIN; backend yang memverifikasi dan mengunci
+     * sementara setelah 5x salah (10, 30, lalu 60 menit). Selama terkunci SOS tetap aktif.
+     */
     fun finish(pin: String?, falseAlarm: Boolean, done: (String?) -> Unit) {
         val s = session ?: return done(null)
-        if (pinLocked) return done("Terlalu banyak percobaan. Tunggu sebentar.")
         Async.run({ api.complete(s.id, pin, falseAlarm) }) { r ->
-            val e = r.exceptionOrNull() as? ApiException
-            when {
-                e?.status == 403 -> {
-                    if (++pinFails >= 5) { pinLockedUntil = System.currentTimeMillis() + 60_000; pinFails = 0 }
-                    return@run done("PIN salah.")
-                }
-                e?.status == 429 -> return@run done("Terlalu banyak PIN salah. SOS tetap aktif.")
-                r.isFailure -> return@run done(r.exceptionOrNull()?.userMessage())
-            }
-            pinFails = 0
+            val e = r.exceptionOrNull()
+            if (e != null) return@run done(e.userMessage())
             if (recorder.isRecording) recorder.stop()
             stopTimers()
             session = null; shareUrl = null; checkInDeadline = null
@@ -252,6 +285,7 @@ object AppState {
             if (r.isFailure) return@run done(r.exceptionOrNull()?.userMessage())
             stopTimers()
             store.clear()
+            runCatching { contactsDb.clear() }
             api.signOut()
             FakeCallStore(ctx).wipe()
             profile = Profile(); contacts = emptyList(); session = null; shareUrl = null

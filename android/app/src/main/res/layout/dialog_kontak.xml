@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Formulir di dalam AlertDialog tambah/ubah kontak (materi P05: LayoutInflater + AlertDialog). -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:paddingStart="24dp"
+    android:paddingTop="8dp"
+    android:paddingEnd="24dp">
+
+    <EditText
+        android:id="@+id/et_nama"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:autofillHints="name"
+        android:background="@drawable/bg_kontak_field"
+        android:hint="Nama, contoh: Ibu"
+        android:inputType="textPersonName|textCapWords"
+        android:maxLength="60"
+        android:maxLines="1"
+        android:padding="14dp"
+        android:textColor="@color/lumi_ink"
+        android:textColorHint="@color/lumi_muted"
+        android:textSize="16sp" />
+
+    <EditText
+        android:id="@+id/et_no_hp"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="10dp"
+        android:autofillHints="phone"
+        android:background="@drawable/bg_kontak_field"
+        android:hint="Nomor HP, contoh: 08xxxxxxxxxx"
+        android:inputType="phone"
+        android:maxLength="20"
+        android:maxLines="1"
+        android:padding="14dp"
+        android:textColor="@color/lumi_ink"
+        android:textColorHint="@color/lumi_muted"
+        android:textSize="16sp" />
+</LinearLayout>

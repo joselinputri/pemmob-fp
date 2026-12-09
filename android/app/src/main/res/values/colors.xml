@@ -3,5 +3,10 @@
     <color name="lumi_bg">#FFFFFFFF</color>
     <color name="lumi_band">#FFE5EFF6</color>
     <color name="lumi_primary">#FF2C5C86</color>
+    <color name="lumi_tint">#FFF2F7FA</color>
+    <color name="lumi_line">#FFD8E4EE</color>
+    <color name="lumi_ink">#FF1C2A36</color>
+    <color name="lumi_muted">#FF546474</color>
+    <color name="lumi_primary_strong">#FF1F4A70</color>
     <color name="call_bg">#FF121C27</color>
 </resources>
