@@ -25,6 +25,7 @@ import id.its.lumi.core.field
 import id.its.lumi.core.flp
 import id.its.lumi.core.hbox
 import id.its.lumi.core.icon
+import id.its.lumi.core.iconDot
 import id.its.lumi.core.lp
 import id.its.lumi.core.motionOn
 import id.its.lumi.core.pressable
@@ -388,27 +389,52 @@ class HelpTab(act: MainActivity) : Screen(act) {
     private fun loadPlaces(host: LinearLayout): Unit = act.withLocation {
         AppState.location.current(withAddress = false) { f ->
             if (f == null) { host.addView(emptyState("Lokasi belum diizinkan", "Izinkan lokasi untuk melihat polisi, damkar, dan RS terdekat.", Mood.CALM)); return@current }
-            Async.run({ AppState.api.nearbyPlaces(f.lat, f.lng).take(8) }) { r ->
+            Async.run({
+                // Jarak dihitung di HP (Location.distanceBetween, materi P7), lalu diurutkan dari yang terdekat.
+                AppState.api.nearbyPlaces(f.lat, f.lng)
+                    .map { it to distanceM(f.lat, f.lng, it.lat, it.lng) }
+                    .sortedBy { it.second }
+                    .take(8)
+            }) { r ->
                 val places = r.getOrNull().orEmpty()
                 if (places.isEmpty()) host.addView(emptyState("Belum bisa memuat", "Tempat terdekat belum termuat. Coba lagi nanti.", Mood.CALM))
-                places.forEach { host.addView(placeCard(it).lp(bottom = 8)) }
+                places.forEach { (p, d) -> host.addView(placeCard(p, d).lp(bottom = 8)) }
             }
         }
     }
 
-    private fun placeCard(p: Place): View = act.run {
+    private fun distanceM(lat1: Double, lng1: Double, lat2: Double, lng2: Double): Float {
+        val out = FloatArray(1)
+        android.location.Location.distanceBetween(lat1, lng1, lat2, lng2, out)
+        return out[0]
+    }
+
+    private fun formatDistance(m: Float): String =
+        if (m < 1000) "${(m / 10).toInt() * 10} m" else String.format(java.util.Locale("id", "ID"), "%.1f km", m / 1000)
+
+    /** Kartu tempat: nama, jenis + jarak, alamat satu baris. Ketuk = buka arah; ikon telepon kalau ada nomor. */
+    private fun placeCard(p: Place, distance: Float): View = act.run {
         val ic = mapOf("polsek" to Ic.LOCAL_POLICE, "damkar" to Ic.FIRE_TRUCK, "rs_igd" to Ic.LOCAL_HOSPITAL)[p.category] ?: Ic.PLACE
-        val label = mapOf("polsek" to "Polisi", "damkar" to "Damkar", "rs_igd" to "RS / IGD")[p.category]
+        val label = mapOf("polsek" to "Polisi", "damkar" to "Damkar", "rs_igd" to "RS / IGD")[p.category] ?: "Tempat"
         card(C.TINT) {
             addView(hbox {
-                addView(icon(ic, 26f, C.PRIMARY_STRONG).lp(WRAP, WRAP, end = 12))
+                addView(iconDot(ic, C.BG).lp(WRAP, WRAP, end = 12))
                 addView(vbox {
-                    addView(text(p.name, T.SUB))
-                    addView(text(listOfNotNull(label, p.address, p.phone).joinToString(" · "), T.SMALL, C.MUTED))
+                    addView(text(p.name, T.SUB) { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END })
+                    addView(text("$label · ${formatDistance(distance)}", T.SMALL, C.PRIMARY_STRONG).lp(top = 2))
+                    if (!p.address.isNullOrBlank()) addView(text(p.address, T.SMALL, C.MUTED) {
+                        maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
+                    })
                 }.lp(0, WRAP, 1f))
+                // Ada nomor: tombol telepon terpisah. Kartunya sendiri membuka arah di aplikasi peta.
+                if (p.phone != null) addView(icon(Ic.CALL, 24f, C.PRIMARY).apply {
+                    contentDescription = "Telepon ${p.name}"
+                    pressable { Launch.dial(act, p.phone) }
+                }.lp(dp(48), dp(48)))
+                addView(icon(Ic.CHEVRON_RIGHT, 24f, C.MUTED).apply { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }.lp(dp(28), dp(48)))
             })
-            contentDescription = p.name
-            if (p.phone != null) pressable { Launch.dial(act, p.phone) }
+            contentDescription = "${p.name}, $label, ${formatDistance(distance)}. Ketuk untuk membuka arah."
+            pressable { Launch.mapsTo(act, p.lat, p.lng, p.name) }
         }
     }
 }

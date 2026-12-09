@@ -333,7 +333,11 @@ class SosActiveScreen(act: MainActivity) : Screen(act) {
         val rec = AppState.recorder
         body.addView(hbox {
             addView(icon(if (rec.isRecording) Ic.MIC else Ic.MIC_OFF, 22f).lp(WRAP, WRAP, end = 8))
-            addView(text(if (rec.isRecording) "Merekam bukti suara. ${rec.uploaded} potongan tersimpan." else "Rekaman bukti mati (belum ada persetujuan rekam).", T.BODY).lp(0, WRAP, 1f))
+            addView(text(when {
+                rec.isRecording -> "Merekam bukti suara. ${rec.uploaded} potongan tersimpan."
+                !AppState.profile.consentAudio -> "Rekaman bukti mati (belum ada persetujuan rekam)."
+                else -> "Rekaman bukti belum berjalan."
+            }, T.BODY).lp(0, WRAP, 1f))
         }.lp(top = 20))
         body.addView(text("Lumi membantu memanggil bantuan, bukan pengganti 112.", T.SMALL, C.MUTED).lp(top = 12))
     }

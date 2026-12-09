@@ -14,9 +14,11 @@ import android.view.Window
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.TextView
 import id.its.lumi.MainActivity
 import id.its.lumi.Screen
 import id.its.lumi.core.C
+import id.its.lumi.core.Fonts
 import id.its.lumi.core.Ic
 import id.its.lumi.core.MATCH
 import id.its.lumi.core.T
@@ -135,13 +137,43 @@ fun Screen.askPin(done: (String) -> Unit) {
         .setNegativeButton("Kembali", null)
         .setPositiveButton("Konfirmasi") { _, _ -> done(f.text.toString().trim()) }
         .show()
+        .lumiStyle()
 }
 
-fun Screen.confirm(title: String, message: String, okLabel: String, onOk: () -> Unit) {
+fun Screen.confirm(title: String, message: String, okLabel: String, danger: Boolean = false, onOk: () -> Unit) {
     AlertDialog.Builder(act).setTitle(title).setMessage(message)
         .setNegativeButton("Batal", null)
         .setPositiveButton(okLabel) { _, _ -> onOk() }
         .show()
+        .lumiStyle(dangerPositive = danger)
+}
+
+/**
+ * Samakan AlertDialog bawaan Android dengan tampilan Lumi: sudut membulat, font Nunito,
+ * tombol tidak huruf besar semua. Panggil SETELAH show() (tombol baru ada setelah tampil).
+ * Tombol netral (mis. "Hapus") diberi warna merah karena tindakannya merusak.
+ */
+fun AlertDialog.lumiStyle(dangerPositive: Boolean = false): AlertDialog {
+    val ctx = context
+    window?.setBackgroundDrawable(
+        android.graphics.drawable.InsetDrawable(
+            android.graphics.drawable.GradientDrawable().apply { setColor(C.BG); cornerRadius = ctx.dp(28).toFloat() },
+            ctx.dp(16)
+        )
+    )
+    listOf(AlertDialog.BUTTON_POSITIVE, AlertDialog.BUTTON_NEGATIVE, AlertDialog.BUTTON_NEUTRAL).forEach { which ->
+        getButton(which)?.apply {
+            isAllCaps = false
+            typeface = Fonts.bold
+            textSize = 16f
+            val red = which == AlertDialog.BUTTON_NEUTRAL || (dangerPositive && which == AlertDialog.BUTTON_POSITIVE)
+            setTextColor(if (red) C.DANGER else C.PRIMARY)
+        }
+    }
+    findViewById<TextView>(android.R.id.message)?.apply { typeface = Fonts.regular; setTextColor(C.MUTED); textSize = 16f }
+    val titleId = ctx.resources.getIdentifier("alertTitle", "id", "android")
+    if (titleId != 0) findViewById<TextView>(titleId)?.apply { typeface = Fonts.bold; setTextColor(C.INK) }
+    return this
 }
 
 /**

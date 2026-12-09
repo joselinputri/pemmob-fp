@@ -1,11 +1,12 @@
 import { Hono } from 'hono';
+import type { Context } from 'hono';
 import { z } from 'zod';
 import { zValidator } from '@hono/zod-validator';
 import crypto from 'node:crypto';
 import { getEnv, isSupabaseConfigured } from '../config/env.js';
 import { getSupabaseAdmin, requireAuth } from '../lib/supabase.js';
 import { sendPushNotification } from '../lib/fcm.js';
-import { memoryStore, verifyPin, MAX_PIN_ATTEMPTS } from '../lib/store.js';
+import { memoryStore, verifyPin, MAX_PIN_ATTEMPTS, afterWrongPin, pinLockSecondsLeft, pinLockedMessage } from '../lib/store.js';
 
 type EnvVars = { Variables: { userId: string } };
 export const sessionRoutes = new Hono<EnvVars>();
@@ -49,8 +50,8 @@ function buildShareUrl(shareToken: string, apiOrigin: string): string {
 const originOf = (url: string) => new URL(url).origin;
 
 /** Hash PIN dan hitungan percobaan tidak pernah dikirim ke klien. */
-function publicSession<T extends { cancel_pin_hash?: unknown; cancel_pin_attempts?: unknown }>(s: T) {
-  const { cancel_pin_hash: _h, cancel_pin_attempts: _a, ...rest } = s;
+function publicSession<T extends { cancel_pin_hash?: unknown; cancel_pin_attempts?: unknown; cancel_pin_locked_until?: unknown }>(s: T) {
+  const { cancel_pin_hash: _h, cancel_pin_attempts: _a, cancel_pin_locked_until: _l, ...rest } = s;
   return rest;
 }
 
@@ -272,6 +273,17 @@ sessionRoutes.post('/sessions/:id/trigger-sos', requireAuth, async (c) => {
   return c.json({ status: 'sos_triggered', share_url: shareUrl });
 });
 
+/** 429 + sisa waktu kunci. SOS tidak diubah: tetap aktif selama terkunci. */
+function pinLocked(c: Context, secondsLeft: number) {
+  c.header('Retry-After', String(secondsLeft));
+  return c.json({ error: pinLockedMessage(secondsLeft), locked: true, retry_after_seconds: secondsLeft }, 429);
+}
+
+function wrongPin(c: Context, attempts: number) {
+  const left = MAX_PIN_ATTEMPTS - (attempts % MAX_PIN_ATTEMPTS);
+  return c.json({ error: `PIN salah. Sisa ${left} percobaan sebelum dikunci sementara.`, attempts_left: left }, 403);
+}
+
 // POST /api/sessions/:id/complete - "Sudah sampai" / Cancel (requires PIN in tahan_freeze mode)
 sessionRoutes.post('/sessions/:id/complete', requireAuth, zValidator('json', cancelSchema), async (c) => {
   const userId = c.get('userId');
@@ -284,12 +296,16 @@ sessionRoutes.post('/sessions/:id/complete', requireAuth, zValidator('json', can
     const s = memoryStore.sessions.get(sessionId);
     if (!s || s.user_id !== userId) return c.json({ error: 'Sesi tidak ditemukan' }, 404);
     if (s.mode === 'tahan_freeze' && s.cancel_pin_hash) {
-      if ((s.cancel_pin_attempts ?? 0) >= MAX_PIN_ATTEMPTS) {
-        return c.json({ error: 'Terlalu banyak PIN salah. SOS tetap aktif.' }, 429);
-      }
+      const left = pinLockSecondsLeft(s.cancel_pin_locked_until);
+      if (left > 0) return pinLocked(c, left);
       if (!body.pin || !verifyPin(body.pin, s.cancel_pin_hash)) {
-        s.cancel_pin_attempts = (s.cancel_pin_attempts ?? 0) + 1;
-        return c.json({ error: 'PIN pembatalan salah (Mode Tahan-Freeze).' }, 403);
+        const r = afterWrongPin(s.cancel_pin_attempts ?? 0);
+        s.cancel_pin_attempts = r.attempts;
+        if (r.lockedUntil) {
+          s.cancel_pin_locked_until = r.lockedUntil;
+          return pinLocked(c, r.lockMinutes * 60);
+        }
+        return wrongPin(c, r.attempts);
       }
     }
     s.status = newStatus;
@@ -312,16 +328,19 @@ sessionRoutes.post('/sessions/:id/complete', requireAuth, zValidator('json', can
   if (existing.mode === 'tahan_freeze' && existing.cancel_pin_hash) {
     // Batas percobaan di DB (bukan memori) karena Vercel serverless tidak berbagi memori.
     const attempts = (existing.cancel_pin_attempts as number | null) ?? 0;
-    if (attempts >= MAX_PIN_ATTEMPTS) {
-      return c.json({ error: 'Terlalu banyak PIN salah. SOS tetap aktif.' }, 429);
-    }
+    const left = pinLockSecondsLeft(existing.cancel_pin_locked_until as string | null);
+    if (left > 0) return pinLocked(c, left);
     if (!body.pin || !verifyPin(body.pin, existing.cancel_pin_hash as string)) {
-      await supabase
-        .from('safety_sessions')
-        .update({ cancel_pin_attempts: attempts + 1 })
-        .eq('id', sessionId)
-        .eq('user_id', userId);
-      return c.json({ error: 'PIN pembatalan salah (Mode Tahan-Freeze).' }, 403);
+      const r = afterWrongPin(attempts);
+      const patch: Record<string, unknown> = { cancel_pin_attempts: r.attempts };
+      if (r.lockedUntil) patch.cancel_pin_locked_until = r.lockedUntil;
+      const { error: lockErr } = await supabase.from('safety_sessions').update(patch).eq('id', sessionId).eq('user_id', userId);
+      if (lockErr) {
+        // Gagal tertutup: kalau percobaan tidak bisa dicatat, jangan biarkan PIN ditebak tanpa batas.
+        console.error('[pin] gagal menyimpan percobaan PIN (kolom cancel_pin_attempts / cancel_pin_locked_until ada?):', lockErr.message);
+        return c.json({ error: 'PIN tidak bisa diperiksa sekarang. SOS tetap aktif. Coba lagi sebentar lagi.' }, 503);
+      }
+      return r.lockedUntil ? pinLocked(c, r.lockMinutes * 60) : wrongPin(c, r.attempts);
     }
   }
 

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../src/app.js';
-import { hashPin, verifyPin } from '../src/lib/store.js';
+import { hashPin, verifyPin, memoryStore, afterWrongPin, pinLockSecondsLeft } from '../src/lib/store.js';
 
 const app = createApp();
 const headers = {
@@ -182,12 +182,44 @@ test('PIN is salted (not plain SHA-256) and locks after 5 wrong tries', async ()
   assert.equal(session.cancel_pin_hash, undefined); // hash tidak bocor ke klien
   const h = hashPin('1357');
   assert.ok(h.startsWith('scrypt:') && verifyPin('1357', h) && !verifyPin('1358', h));
-  for (let i = 0; i < 5; i++) {
+  for (let i = 0; i < 4; i++) {
     const r = await app.request(`/api/sessions/${session.id}/complete`, { method: 'POST', headers, body: JSON.stringify({ pin: `000${i}` }) });
     assert.equal(r.status, 403);
   }
+  // Salah ke-5: dikunci sementara 10 menit
+  const fifth = await app.request(`/api/sessions/${session.id}/complete`, { method: 'POST', headers, body: JSON.stringify({ pin: '0004' }) });
+  assert.equal(fifth.status, 429);
+  const fb = (await fifth.json()) as { retry_after_seconds: number; error: string };
+  assert.equal(fb.retry_after_seconds, 600);
+  assert.match(fb.error, /SOS tetap aktif/);
+  // Selama terkunci, PIN benar pun ditolak
   const locked = await app.request(`/api/sessions/${session.id}/complete`, { method: 'POST', headers, body: JSON.stringify({ pin: '1357' }) });
   assert.equal(locked.status, 429);
+  // Sesi tetap aktif (tidak dibatalkan oleh kunci)
+  assert.equal(memoryStore.sessions.get(session.id)?.status, 'active');
+});
+
+test('PIN lock is temporary and escalates (10 -> 30 -> 60 minutes)', async () => {
+  const t0 = Date.UTC(2026, 11, 9, 6, 0, 0);
+  const minutesOf = (r: ReturnType<typeof afterWrongPin>) => r.lockMinutes;
+  assert.equal(afterWrongPin(0, t0).lockedUntil, null);
+  assert.equal(minutesOf(afterWrongPin(4, t0)), 10);
+  assert.equal(minutesOf(afterWrongPin(9, t0)), 30);
+  assert.equal(minutesOf(afterWrongPin(14, t0)), 60);
+  assert.equal(minutesOf(afterWrongPin(99, t0)), 60);
+  assert.equal(pinLockSecondsLeft(afterWrongPin(4, t0).lockedUntil, t0), 600);
+  assert.equal(pinLockSecondsLeft(afterWrongPin(4, t0).lockedUntil, t0 + 601_000), 0);
+
+  // Setelah waktu kunci lewat, PIN benar menyelesaikan sesi
+  const { session } = await startFreeze('2580');
+  for (let i = 0; i < 5; i++) {
+    await app.request(`/api/sessions/${session.id}/complete`, { method: 'POST', headers, body: JSON.stringify({ pin: `111${i}` }) });
+  }
+  const s = memoryStore.sessions.get(session.id)!;
+  assert.ok(pinLockSecondsLeft(s.cancel_pin_locked_until) > 0);
+  s.cancel_pin_locked_until = new Date(Date.now() - 1000).toISOString(); // waktu kunci habis
+  const ok = await app.request(`/api/sessions/${session.id}/complete`, { method: 'POST', headers, body: JSON.stringify({ pin: '2580' }) });
+  assert.equal(ok.status, 200);
 });
 
 test('Another user cannot attach evidence or locations to my session', async () => {

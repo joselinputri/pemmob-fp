@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Kartu satu baris kontak (dipakai item_kontak.xml) -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <solid android:color="@color/lumi_tint" />
+    <corners android:radius="20dp" />
+</shape>

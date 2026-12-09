@@ -48,6 +48,8 @@ class FakeCallScreen(act: MainActivity) : Screen(act) {
     private val store = FakeCallStore(act)
     private val rec = VoiceClipRecorder(act)
     private var player: MediaPlayer? = null
+    /** Id penelepon yang rekamannya sedang diputar (ikon jadi tombol stop). */
+    private var playingId: String? = null
     private var selected: String? = null
     private var delaySec = 10
     private lateinit var list: LinearLayout
@@ -115,8 +117,17 @@ class FakeCallScreen(act: MainActivity) : Screen(act) {
                         addView(text(c.name, T.SUB))
                         addView(text(if (c.voiceFile != null) "Ada rekaman suara" else "Belum ada rekaman", T.SMALL, C.MUTED))
                     }.lp(0, WRAP, 1f))
-                    if (c.voiceFile != null) addView(icon(Ic.PLAY_ARROW, 26f, C.PRIMARY_STRONG).apply { contentDescription = "Putar rekaman ${c.name}"; pressable { play(c) } }.lp(dp(48), dp(48)))
-                    addView(icon(Ic.DELETE_FOREVER, 24f, C.MUTED).apply { contentDescription = "Hapus ${c.name}"; pressable { store.remove(c); render() } }.lp(dp(48), dp(48)))
+                    if (c.voiceFile != null) {
+                        val playing = playingId == c.id
+                        addView(icon(if (playing) Ic.STOP else Ic.PLAY_ARROW, 26f, C.PRIMARY_STRONG).apply {
+                            contentDescription = if (playing) "Hentikan rekaman ${c.name}" else "Putar rekaman ${c.name}"
+                            pressable { if (playing) stopPlayback() else play(c) }
+                        }.lp(dp(48), dp(48)))
+                    }
+                    addView(icon(Ic.DELETE_FOREVER, 24f, C.MUTED).apply {
+                        contentDescription = "Hapus ${c.name}"
+                        pressable { if (playingId == c.id) stopPlayback(); store.remove(c); render() }
+                    }.lp(dp(48), dp(48)))
                 })
                 contentDescription = "Pilih ${c.name}"
                 pressable { selected = c.id; render() }
@@ -166,7 +177,21 @@ class FakeCallScreen(act: MainActivity) : Screen(act) {
 
     private fun play(c: Caller) {
         player?.release()
-        player = MediaPlayer().apply { setDataSource(c.voiceFile); setOnPreparedListener { it.start() }; prepareAsync() }
+        playingId = c.id
+        player = MediaPlayer().apply {
+            setDataSource(c.voiceFile)
+            setOnPreparedListener { it.start() }
+            setOnCompletionListener { stopPlayback() } // selesai diputar: ikon kembali jadi play
+            setOnErrorListener { _, _, _ -> stopPlayback(); act.toast("Rekaman tidak bisa diputar."); true }
+            prepareAsync()
+        }
+        render()
+    }
+
+    private fun stopPlayback() {
+        player?.release(); player = null
+        playingId = null
+        render()
     }
 
     private fun schedule() {
@@ -181,7 +206,7 @@ class FakeCallScreen(act: MainActivity) : Screen(act) {
     }
 
     override fun onHide() {
-        player?.release(); player = null
+        player?.release(); player = null; playingId = null
         if (rec.recording) rec.stop()
         Async.main.removeCallbacks(countdown)
     }
