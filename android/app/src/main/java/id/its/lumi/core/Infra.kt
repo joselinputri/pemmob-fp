@@ -67,6 +67,11 @@ object Http {
             val stream = if (code >= 400) conn.errorStream else conn.inputStream
             val text = stream?.bufferedReader()?.use { it.readText() } ?: ""
             return Res(code, text)
+        } catch (e: java.net.HttpRetryException) {
+            // POST dengan body (mode streaming) + balasan 401 (token login kedaluwarsa, ~1 jam):
+            // HttpURLConnection melempar ini, bukan mengembalikan 401. Teruskan sebagai 401 supaya
+            // Api.send memperbarui token lalu mengulang permintaan, bukan "Koneksi terputus".
+            return Res(e.responseCode(), "")
         } catch (e: UnknownHostException) {
             throw ApiException(0, "Tidak ada koneksi internet.")
         } catch (e: SocketTimeoutException) {
