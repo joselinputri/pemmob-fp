@@ -106,6 +106,13 @@ class Api(private val store: SecureStore) {
         return Session.from(j.getJSONObject("session")) to j.getString("share_url")
     }
 
+    /** Perjalanan / SOS yang masih berjalan di server (untuk dipulihkan saat app dibuka lagi). */
+    fun activeSession(): Pair<Session, String>? {
+        val j = send("GET", "/api/sessions/active")
+        val s = j.optJSONObject("session") ?: return null
+        return Session.from(s) to j.getString("share_url")
+    }
+
     fun sendLocation(id: String, lat: Double, lng: Double, accuracy: Float?) {
         val b = JSONObject().put("lat", lat).put("lng", lng)
         accuracy?.let { b.put("accuracy", it.toDouble()) }

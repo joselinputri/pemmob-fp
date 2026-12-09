@@ -6,7 +6,7 @@ import crypto from 'node:crypto';
 import { getEnv, isSupabaseConfigured } from '../config/env.js';
 import { getSupabaseAdmin, requireAuth } from '../lib/supabase.js';
 import { sendPushNotification } from '../lib/fcm.js';
-import { memoryStore, verifyPin, MAX_PIN_ATTEMPTS, afterWrongPin, pinLockSecondsLeft, pinLockedMessage } from '../lib/store.js';
+import { memoryStore, verifyPin, MAX_PIN_ATTEMPTS, afterWrongPin, pinLockSecondsLeft, pinLockedMessage, isOverdue, RESTORE_WINDOW_MS } from '../lib/store.js';
 
 type EnvVars = { Variables: { userId: string } };
 export const sessionRoutes = new Hono<EnvVars>();
@@ -49,6 +49,9 @@ function buildShareUrl(shareToken: string, apiOrigin: string): string {
 
 const originOf = (url: string) => new URL(url).origin;
 
+/** Sama dengan app: menjawab aman setelah perkiraan tiba lewat memperpanjang 15 menit. */
+const ETA_EXTEND_MS = 15 * 60_000;
+
 /** Hash PIN dan hitungan percobaan tidak pernah dikirim ke klien. */
 function publicSession<T extends { cancel_pin_hash?: unknown; cancel_pin_attempts?: unknown; cancel_pin_locked_until?: unknown }>(s: T) {
   const { cancel_pin_hash: _h, cancel_pin_attempts: _a, cancel_pin_locked_until: _l, ...rest } = s;
@@ -71,6 +74,88 @@ async function notifyContacts(userId: string, title: string, body: string, share
   }
   return sendPushNotification({ tokens, title, body, data: { share_url: shareUrl } });
 }
+
+
+type LiveSession = {
+  id: string;
+  user_id: string;
+  mode: string;
+  status: string;
+  share_token: string;
+  next_check_in_at?: string | null;
+  expected_arrival_at?: string | null;
+  created_at?: string | null;
+  last_lat?: number | null;
+  last_lng?: number | null;
+  trigger_source?: string | null;
+};
+
+/**
+ * Kalau check-in sudah lewat tanpa jawaban (misalnya app dimatikan paksa), ubah sesi jadi SOS
+ * dan beri tahu kontak. Dipanggil saat app dibuka lagi dan saat kontak membuka link pantau,
+ * karena Vercel Hobby tidak menyediakan cron per menit.
+ */
+async function escalateIfOverdue<T extends LiveSession>(s: T, apiOrigin: string): Promise<T> {
+  if (!isOverdue(s)) return s;
+  const source = 'dead_man_switch_server';
+  if (!isSupabaseConfigured()) {
+    const m = memoryStore.sessions.get(s.id);
+    if (!m || m.status !== 'active') return s;
+    m.status = 'sos_triggered';
+    m.trigger_source = source;
+  } else {
+    const supabase = getSupabaseAdmin();
+    // eq('status','active'): kalau dua permintaan datang bersamaan, hanya satu yang mengirim notifikasi.
+    const { data } = await supabase
+      .from('safety_sessions')
+      .update({ status: 'sos_triggered', trigger_source: source })
+      .eq('id', s.id)
+      .eq('status', 'active')
+      .select('id')
+      .maybeSingle();
+    if (!data) return { ...s, status: 'sos_triggered' };
+  }
+  await notifyContacts(
+    s.user_id,
+    'DARURAT: SOS Lumi Aktif',
+    `Tidak menjawab check-in. Lokasi terakhir: ${s.last_lat}, ${s.last_lng}`,
+    buildShareUrl(s.share_token, apiOrigin)
+  ).catch(() => undefined);
+  return { ...s, status: 'sos_triggered', trigger_source: source };
+}
+
+// GET /api/sessions/active - Perjalanan / SOS yang masih berjalan, untuk dipulihkan saat app dibuka lagi
+sessionRoutes.get('/sessions/active', requireAuth, async (c) => {
+  const userId = c.get('userId');
+  const since = new Date(Date.now() - RESTORE_WINDOW_MS).toISOString();
+  let s: LiveSession | null = null;
+
+  if (!isSupabaseConfigured()) {
+    s =
+      Array.from(memoryStore.sessions.values())
+        .filter((x) => x.user_id === userId && (x.status === 'active' || x.status === 'sos_triggered'))
+        .map((x) => x as unknown as LiveSession)
+        .filter((x) => !x.created_at || x.created_at >= since)
+        .sort((a, b) => (b.created_at ?? '').localeCompare(a.created_at ?? ''))[0] ?? null;
+  } else {
+    const supabase = getSupabaseAdmin();
+    const { data } = await supabase
+      .from('safety_sessions')
+      .select('*')
+      .eq('user_id', userId)
+      .in('status', ['active', 'sos_triggered'])
+      .gte('created_at', since)
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    s = (data as LiveSession | null) ?? null;
+  }
+
+  if (!s) return c.json({ session: null });
+  const origin = originOf(c.req.url);
+  const live = await escalateIfOverdue(s, origin);
+  return c.json({ session: publicSession(live as LiveSession & { cancel_pin_hash?: unknown }), share_url: buildShareUrl(live.share_token, origin) });
+});
 
 // POST /api/sessions/start - Start Pulang Aman, Mode Tahan-Freeze, or direct SOS
 sessionRoutes.post('/sessions/start', requireAuth, zValidator('json', startSessionSchema), async (c) => {
@@ -212,13 +297,16 @@ sessionRoutes.post('/sessions/:id/checkin', requireAuth, async (c) => {
     if (!s || s.user_id !== userId) return c.json({ error: 'Sesi tidak ditemukan' }, 404);
     s.last_check_in_at = now.toISOString();
     s.next_check_in_at = new Date(now.getTime() + s.check_in_interval_minutes * 60_000).toISOString();
-    return c.json({ ok: true, next_check_in_at: s.next_check_in_at });
+    if (s.mode === 'pulang_aman' && s.expected_arrival_at && Date.parse(s.expected_arrival_at) <= now.getTime()) {
+      s.expected_arrival_at = new Date(now.getTime() + ETA_EXTEND_MS).toISOString();
+    }
+    return c.json({ ok: true, next_check_in_at: s.next_check_in_at, expected_arrival_at: s.expected_arrival_at });
   }
 
   const supabase = getSupabaseAdmin();
   const { data: existing } = await supabase
     .from('safety_sessions')
-    .select('check_in_interval_minutes')
+    .select('check_in_interval_minutes, mode, expected_arrival_at')
     .eq('id', sessionId)
     .eq('user_id', userId)
     .single();
@@ -227,14 +315,16 @@ sessionRoutes.post('/sessions/:id/checkin', requireAuth, async (c) => {
   const nextCheckIn = new Date(
     now.getTime() + ((existing.check_in_interval_minutes as number) ?? 20) * 60_000
   ).toISOString();
+  const patch: Record<string, unknown> = { last_check_in_at: now.toISOString(), next_check_in_at: nextCheckIn };
+  // Pulang Aman: "aku aman" setelah perkiraan tiba lewat = perpanjang, sama seperti di app.
+  const eta = existing.expected_arrival_at as string | null;
+  if (existing.mode === 'pulang_aman' && eta && Date.parse(eta) <= now.getTime()) {
+    patch.expected_arrival_at = new Date(now.getTime() + ETA_EXTEND_MS).toISOString();
+  }
 
-  await supabase
-    .from('safety_sessions')
-    .update({ last_check_in_at: now.toISOString(), next_check_in_at: nextCheckIn })
-    .eq('id', sessionId)
-    .eq('user_id', userId);
+  await supabase.from('safety_sessions').update(patch).eq('id', sessionId).eq('user_id', userId);
 
-  return c.json({ ok: true, next_check_in_at: nextCheckIn });
+  return c.json({ ok: true, next_check_in_at: nextCheckIn, expected_arrival_at: patch.expected_arrival_at ?? eta });
 });
 
 // POST /api/sessions/:id/trigger-sos - Escalate session to SOS (e.g. dead-man switch missed / shake / power button)
@@ -366,8 +456,10 @@ sessionRoutes.get('/share/:token', async (c) => {
   const token = c.req.param('token');
 
   if (!isSupabaseConfigured()) {
-    const s = Array.from(memoryStore.sessions.values()).find((x) => x.share_token === token);
-    if (!s) return c.json({ error: 'Link tidak valid atau sudah kedaluwarsa' }, 404);
+    const found = Array.from(memoryStore.sessions.values()).find((x) => x.share_token === token);
+    if (!found) return c.json({ error: 'Link tidak valid atau sudah kedaluwarsa' }, 404);
+    await escalateIfOverdue(found as unknown as LiveSession, originOf(c.req.url));
+    const s = found;
     const ev = memoryStore.evidence.get(s.id) ?? [];
     const live = s.status === 'active' || s.status === 'sos_triggered';
     return c.json({
@@ -384,13 +476,16 @@ sessionRoutes.get('/share/:token', async (c) => {
   }
 
   const supabase = getSupabaseAdmin();
-  const { data: session, error } = await supabase
+  const { data: row, error } = await supabase
     .from('safety_sessions')
-    .select('id, mode, status, last_lat, last_lng, last_address, last_location_at, destination_name, created_at')
+    .select('id, user_id, share_token, mode, status, last_lat, last_lng, last_address, last_location_at, destination_name, created_at, next_check_in_at, expected_arrival_at')
     .eq('share_token', token)
     .maybeSingle();
 
-  if (error || !session) return c.json({ error: 'Link tidak valid atau sudah kedaluwarsa' }, 404);
+  if (error || !row) return c.json({ error: 'Link tidak valid atau sudah kedaluwarsa' }, 404);
+  // Kontak membuka link: kalau check-in sudah lewat tanpa jawaban, sesi naik jadi SOS di sini.
+  const escalated = await escalateIfOverdue(row as unknown as LiveSession, originOf(c.req.url));
+  const { user_id: _u, share_token: _t, next_check_in_at: _n, expected_arrival_at: _e, ...session } = { ...row, status: escalated.status };
 
   const { count } = await supabase
     .from('evidence_recordings')

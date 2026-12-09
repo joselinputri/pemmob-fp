@@ -59,12 +59,24 @@ object AppState {
     }
 
     fun bootstrap() {
-        Async.run({ api.profile() }) { r ->
-            r.onSuccess { (p, c) -> profile = p; contacts = syncLocal(c); bootError = null }
-                .onFailure { bootError = if (it is ApiException) it.userMessage else "Lumi belum tersambung. Tombol 112 tetap bisa dipakai." }
+        // Profil + perjalanan aktif sekaligus: kalau app sempat dimatikan di tengah perjalanan
+        // atau SOS, layar dan hitung mundurnya dipulihkan dari server (BUG-24).
+        Async.run({ api.profile() to runCatching { api.activeSession() }.getOrNull() }) { r ->
+            r.onSuccess { (pc, active) ->
+                val (p, c) = pc
+                profile = p; contacts = syncLocal(c); bootError = null
+                if (active != null && session == null) restoreSession(active.first, active.second)
+            }.onFailure { bootError = if (it is ApiException) it.userMessage else "Lumi belum tersambung. Tombol 112 tetap bisa dipakai." }
             ready = true
             notifyChanged()
         }
+    }
+
+    private fun restoreSession(s: Session, url: String) {
+        session = s; shareUrl = url; checkInDeadline = null
+        s.expectedArrivalAt?.let { etaWindowMs = maxOf(15 * 60_000L, it - System.currentTimeMillis()) }
+        startTimers()
+        if (s.isSos && profile.consentAudio && !recorder.isRecording) recorder.start(s.id)
     }
 
     fun saveProfile(p: Profile, newContacts: List<Contact>? = null, done: (String?) -> Unit) {
