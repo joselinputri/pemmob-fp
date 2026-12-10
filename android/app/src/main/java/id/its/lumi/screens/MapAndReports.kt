@@ -1,6 +1,5 @@
 package id.its.lumi.screens
 
-import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.BitmapFactory
 import android.provider.MediaStore
@@ -418,27 +417,16 @@ class RouteScreen(act: MainActivity) : Screen(act) {
         route(place)
     }
 
+    /** Tombol cari: cari lebih lengkap (Photon + Nominatim), hasilnya tampil di daftar saran yang sama. */
     private fun search(q: String) {
         if (q.isEmpty()) return
-        act.toast("Mencari alamat…")
+        val seq = ++suggestSeq
         Async.run({ AppState.location.searchPlaces(q) }) { r ->
+            if (seq != suggestSeq) return@run
             val places = r.getOrDefault(emptyList())
-            when {
-                places.isEmpty() -> act.toast("Tujuan tidak ketemu. Coba nama jalan lain.")
-                // Selalu tampilkan pilihan (walau satu) supaya pengguna melihat alamatnya dulu.
-                else -> pickPlace(places)
-            }
+            if (places.isEmpty()) act.toast("Tujuan tidak ketemu. Coba nama jalan lain.")
+            showSuggestions(places)
         }
-    }
-
-    /** Tampilkan alamat yang ditemukan; rute dihitung setelah pengguna memilih. */
-    private fun pickPlace(places: List<GeoPlace>) {
-        AlertDialog.Builder(act)
-            .setTitle("Pilih tujuan")
-            .setItems(places.map { it.label }.toTypedArray()) { _, i -> route(places[i]) }
-            .setNegativeButton("Batal", null)
-            .show()
-            .lumiStyle()
     }
 
     private fun route(place: GeoPlace) {
