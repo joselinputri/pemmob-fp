@@ -18,6 +18,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Looper
 import id.its.lumi.core.Async
+import id.its.lumi.core.Http
 import id.its.lumi.data.Api
 import id.its.lumi.data.Contact
 import java.io.File
@@ -83,9 +84,36 @@ class LocationService(private val ctx: Context) {
         listOfNotNull(a.thoroughfare, a.subLocality, a.locality).filter { it.isNotBlank() }.joinToString(", ").ifEmpty { null }
     }.getOrNull()
 
-    /** Beberapa kandidat alamat untuk satu kata kunci, supaya pengguna bisa memilih tujuan yang benar. */
+    /**
+     * Beberapa kandidat alamat untuk satu kata kunci, supaya pengguna bisa memilih tujuan yang benar.
+     * Utama: OpenStreetMap Nominatim (bisa beberapa hasil, dibatasi area Surabaya dan sekitarnya).
+     * Cadangan: Geocoder bawaan Android (biasanya hanya satu hasil). Dipanggil di thread latar.
+     */
+    fun searchPlaces(query: String, max: Int = 6): List<GeoPlace> {
+        val osm = runCatching { searchNominatim(query, max) }.getOrDefault(emptyList())
+        return osm.ifEmpty { searchGeocoder(query, max) }
+    }
+
+    private fun searchNominatim(query: String, max: Int): List<GeoPlace> {
+        val q = java.net.URLEncoder.encode(query, "UTF-8")
+        // viewbox: Gresik–Surabaya–Sidoarjo; bounded=1 supaya hasil tidak lari ke kota lain.
+        val url = "https://nominatim.openstreetmap.org/search?q=$q&format=jsonv2&limit=$max" +
+            "&countrycodes=id&accept-language=id&viewbox=112.55,-7.10,112.85,-7.45&bounded=1"
+        val res = Http.request("GET", url, mapOf("User-Agent" to "Lumi/0.1 (Android; ITS student project)"), timeoutMs = 8_000)
+        if (res.status != 200) return emptyList()
+        val arr = org.json.JSONArray(res.body)
+        return (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            val lat = o.optString("lat").toDoubleOrNull() ?: return@mapNotNull null
+            val lng = o.optString("lon").toDoubleOrNull() ?: return@mapNotNull null
+            // display_name panjang ("Jalan X, Kel, Kec, Surabaya, Jawa Timur, 60xxx, Indonesia"): ambil 4 bagian awal.
+            val label = o.optString("display_name").split(",").map { it.trim() }.filter { it.isNotEmpty() }.take(4).joinToString(", ")
+            GeoPlace(label.ifBlank { query }, lat, lng)
+        }.distinctBy { it.label }
+    }
+
     @Suppress("DEPRECATION")
-    fun searchPlaces(query: String, max: Int = 5): List<GeoPlace> = runCatching {
+    private fun searchGeocoder(query: String, max: Int): List<GeoPlace> = runCatching {
         if (!Geocoder.isPresent()) return emptyList()
         val found = Geocoder(ctx, Locale("id", "ID")).getFromLocationName("$query, Surabaya", max) ?: emptyList()
         found.map { a ->
