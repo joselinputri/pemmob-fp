@@ -361,13 +361,13 @@ class RouteScreen(act: MainActivity) : Screen(act) {
             val places = r.getOrDefault(emptyList())
             when {
                 places.isEmpty() -> act.toast("Tujuan tidak ketemu. Coba nama jalan lain.")
-                places.size == 1 -> route(places[0])
+                // Selalu tampilkan pilihan (walau satu) supaya pengguna melihat alamatnya dulu.
                 else -> pickPlace(places)
             }
         }
     }
 
-    /** Lebih dari satu alamat cocok: tampilkan pilihannya dulu, baru hitung rute. */
+    /** Tampilkan alamat yang ditemukan; rute dihitung setelah pengguna memilih. */
     private fun pickPlace(places: List<GeoPlace>) {
         AlertDialog.Builder(act)
             .setTitle("Pilih tujuan")

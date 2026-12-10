@@ -90,8 +90,28 @@ class LocationService(private val ctx: Context) {
      * Cadangan: Geocoder bawaan Android (biasanya hanya satu hasil). Dipanggil di thread latar.
      */
     fun searchPlaces(query: String, max: Int = 6): List<GeoPlace> {
+        val photon = runCatching { searchPhoton(query, max) }.getOrDefault(emptyList())
+        if (photon.size > 1) return photon
         val osm = runCatching { searchNominatim(query, max) }.getOrDefault(emptyList())
-        return osm.ifEmpty { searchGeocoder(query, max) }
+        val merged = (photon + osm).distinctBy { "%.3f,%.3f".format(Locale.US, it.lat, it.lng) }
+        return merged.ifEmpty { searchGeocoder(query, max) }
+    }
+
+    /** Photon (Komoot, data OSM): pencarian gaya autocomplete, mengembalikan jalan, kampung, dan tempat. */
+    private fun searchPhoton(query: String, max: Int): List<GeoPlace> {
+        val q = java.net.URLEncoder.encode(query, "UTF-8")
+        val url = "https://photon.komoot.io/api/?q=$q&limit=$max&lat=-7.2756&lon=112.7426&bbox=112.55,-7.45,112.85,-7.10"
+        val res = Http.request("GET", url, mapOf("User-Agent" to "Lumi/0.1 (Android; ITS student project)"), timeoutMs = 8_000)
+        if (res.status != 200) return emptyList()
+        val features = org.json.JSONObject(res.body).optJSONArray("features") ?: return emptyList()
+        return (0 until features.length()).mapNotNull { i ->
+            val f = features.optJSONObject(i) ?: return@mapNotNull null
+            val c = f.optJSONObject("geometry")?.optJSONArray("coordinates") ?: return@mapNotNull null
+            val p = f.optJSONObject("properties") ?: org.json.JSONObject()
+            val parts = listOf("name", "street", "district", "locality", "city")
+                .map { p.optString(it).trim() }.filter { it.isNotEmpty() }.distinct()
+            GeoPlace(parts.joinToString(", ").ifBlank { query }, c.optDouble(1), c.optDouble(0))
+        }.filter { !it.lat.isNaN() && !it.lng.isNaN() }.distinctBy { it.label }
     }
 
     private fun searchNominatim(query: String, max: Int): List<GeoPlace> {
