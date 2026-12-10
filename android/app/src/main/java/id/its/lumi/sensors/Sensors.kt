@@ -118,21 +118,37 @@ class LocationService(private val ctx: Context) {
      * Cadangan: Geocoder bawaan Android (biasanya hanya satu hasil). Dipanggil di thread latar.
      */
     fun searchPlaces(query: String, max: Int = 6): List<GeoPlace> {
-        val photon = runCatching { searchPhoton(query, max) }.getOrDefault(emptyList())
+        val photon = suggest(query)
         if (photon.size > 1) return photon
         val osm = runCatching { searchNominatim(query, max) }.getOrDefault(emptyList())
         val merged = (photon + osm).distinctBy { "%.3f,%.3f".format(Locale.US, it.lat, it.lng) }
         return merged.ifEmpty { searchGeocoder(query, max) }
     }
 
-    /** Saran cepat saat mengetik (hanya Photon). Dipanggil di thread latar. */
-    fun suggest(query: String): List<GeoPlace> = runCatching { searchPhoton(query, 6) }.getOrDefault(emptyList())
+    /**
+     * Saran saat mengetik (Photon). Dipanggil di thread latar.
+     * Cari dulu dalam ±50 km dari posisi pengguna, urut dari yang terdekat;
+     * kalau hasilnya sedikit (mis. kota di luar negeri), tambahkan hasil dari seluruh dunia di bawahnya.
+     */
+    fun suggest(query: String): List<GeoPlace> {
+        val here = runCatching { lastKnown() }.getOrNull()
+        val lat = here?.latitude ?: -7.2756
+        val lng = here?.longitude ?: 112.7426
+        fun dist(p: GeoPlace): Float { val out = FloatArray(1); Location.distanceBetween(lat, lng, p.lat, p.lng, out); return out[0] }
+        val near = runCatching { searchPhoton(query, 8, lat, lng, nearby = true) }.getOrDefault(emptyList()).sortedBy { dist(it) }
+        if (near.size >= 4) return near.take(6)
+        val far = runCatching { searchPhoton(query, 6, lat, lng, nearby = false) }.getOrDefault(emptyList())
+        return (near + far).distinctBy { "%.3f,%.3f".format(Locale.US, it.lat, it.lng) }.take(6)
+    }
 
     /** Photon (Komoot, data OSM): pencarian gaya autocomplete ke seluruh dunia; lat/lon hanya memprioritaskan yang dekat Surabaya.
      *  lang=en: nama luar negeri tampil dalam huruf latin (nama Indonesia tetap seperti aslinya). */
-    private fun searchPhoton(query: String, max: Int): List<GeoPlace> {
+    private fun searchPhoton(query: String, max: Int, lat: Double, lng: Double, nearby: Boolean): List<GeoPlace> {
         val q = java.net.URLEncoder.encode(query, "UTF-8")
-        val url = "https://photon.komoot.io/api/?q=$q&limit=$max&lang=en&lat=-7.2756&lon=112.7426"
+        val bias = String.format(Locale.US, "&lat=%.5f&lon=%.5f", lat, lng)
+        // bbox: minLon,minLat,maxLon,maxLat (±0,45° ≈ 50 km)
+        val box = if (nearby) String.format(Locale.US, "&bbox=%.4f,%.4f,%.4f,%.4f", lng - 0.45, lat - 0.45, lng + 0.45, lat + 0.45) else ""
+        val url = "https://photon.komoot.io/api/?q=$q&limit=$max&lang=en$bias$box"
         val res = Http.request("GET", url, mapOf("User-Agent" to "Lumi/0.1 (Android; ITS student project)"), timeoutMs = 8_000)
         if (res.status != 200) return emptyList()
         val features = org.json.JSONObject(res.body).optJSONArray("features") ?: return emptyList()
