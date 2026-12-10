@@ -462,14 +462,19 @@ class RouteScreen(act: MainActivity) : Screen(act) {
             AppState.location.current(withAddress = false) { from ->
                 if (from == null) { act.toast("Izin lokasi dibutuhkan untuk titik awal rute."); return@current }
                 val dest = doubleArrayOf(place.lat, place.lng)
+                val straight = FloatArray(1)
+                android.location.Location.distanceBetween(from.lat, from.lng, dest[0], dest[1], straight)
+                if (straight[0] < 100f) { act.toast("Kamu sudah berada di dekat tujuan."); return@current }
                 Async.run({ AppState.api.checkRoute(from.lat, from.lng, dest[0], dest[1]) }) { r ->
                     r.onFailure { act.toast(it.userMessage()) }
                     r.onSuccess { all ->
-                        // Rute jalan asli tidak mungkin lebih pendek dari garis lurus.
-                        // Kalau lebih pendek, itu rute cadangan backend (tujuan tak terjangkau lewat darat).
-                        val straight = FloatArray(1)
-                        android.location.Location.distanceBetween(from.lat, from.lng, dest[0], dest[1], straight)
-                        val list = all.filter { it.distanceMeters >= straight[0] * 0.9f }
+                        // Buang rute cadangan buatan backend (garis lurus 1,2 km / 6 menit) untuk tujuan tak terjangkau.
+                        // Rute jalan asli tidak lebih pendek dari garis lurus; toleransi 300 m karena titik awal/tujuan
+                        // ditempelkan ke jalan terdekat.
+                        val list = all.filter { o ->
+                            val fake = o.points.size <= 3 && o.distanceMeters == 1200 && o.durationSeconds == 360
+                            !fake && o.distanceMeters + 300 >= straight[0] * 0.9f
+                        }
                         if (list.isEmpty()) {
                             act.toast("Rute tidak ditemukan. Tujuan terlalu jauh atau tidak terhubung jalan darat.")
                             return@onSuccess
