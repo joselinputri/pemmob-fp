@@ -72,6 +72,34 @@ class LocationService(private val ctx: Context) {
         }
     }
 
+    /**
+     * Pembaruan posisi terus-menerus untuk mode navigasi (tiap ±2 detik / 3 m).
+     * Fix jaringan diabaikan selama ada fix GPS dalam 10 detik terakhir supaya titik tidak loncat.
+     * Mengembalikan fungsi untuk menghentikan pembaruan.
+     */
+    @SuppressLint("MissingPermission")
+    fun watch(onFix: (Location) -> Unit): () -> Unit {
+        if (!hasPermission()) return {}
+        var lastGps = 0L
+        val listener = object : LocationListener {
+            override fun onLocationChanged(location: Location) {
+                val now = System.currentTimeMillis()
+                if (location.provider == LocationManager.GPS_PROVIDER) lastGps = now
+                else if (now - lastGps < 10_000) return
+                onFix(location)
+            }
+            override fun onProviderEnabled(provider: String) = Unit
+            override fun onProviderDisabled(provider: String) = Unit
+            @Deprecated("API lama")
+            override fun onStatusChanged(provider: String?, status: Int, extras: android.os.Bundle?) = Unit
+        }
+        listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
+            .filter { runCatching { lm.isProviderEnabled(it) }.getOrDefault(false) }
+            .forEach { lm.requestLocationUpdates(it, 2_000L, 3f, listener, Looper.getMainLooper()) }
+        lastKnown()?.let(onFix)
+        return { lm.removeUpdates(listener) }
+    }
+
     @SuppressLint("MissingPermission")
     private fun lastKnown(): Location? = listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER, LocationManager.PASSIVE_PROVIDER)
         .mapNotNull { runCatching { lm.getLastKnownLocation(it) }.getOrNull() }

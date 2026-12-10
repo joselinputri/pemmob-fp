@@ -46,15 +46,21 @@ import id.its.lumi.widgets.SosHoldButton
 import id.its.lumi.widgets.parseColorOr
 
 /** Siapkan Pulang Aman atau Mode Tahan-Freeze. */
-class StartTripScreen(act: MainActivity, private val freeze: Boolean = false) : Screen(act) {
-    private var eta = 30
+class StartTripScreen(
+    act: MainActivity,
+    private val freeze: Boolean = false,
+    private val presetDest: String = "",
+    presetEta: Int = 30,
+) : Screen(act) {
+    // Dari Cek Rute: pilih chip terdekat di atas durasi rute.
+    private var eta = listOf(15, 30, 45, 60).firstOrNull { it >= presetEta } ?: 60
     private var interval = 10
     private var useFreeze = freeze
 
     override fun build(): View = rebuild()
 
     private fun rebuild(): View = page(if (useFreeze) "Mode Tahan-Freeze" else "Pulang Aman") {
-        val dest = act.field("Mau ke mana?", hint = "Contoh: Kos Keputih", max = 120)
+        val dest = act.field("Mau ke mana?", value = presetDest.take(120), hint = "Contoh: Kos Keputih", max = 120)
         val pin = act.field("PIN pembatalan", number = true, secret = true, max = 6)
         addView(act.labeled("Mau ke mana?", dest, "Kontakmu yang melihat ini.").lp(top = 8))
         addView(act.text("Perkiraan sampai", T.SUB).lp(top = 20, bottom = 8))

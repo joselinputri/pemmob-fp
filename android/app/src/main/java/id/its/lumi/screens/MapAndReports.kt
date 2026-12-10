@@ -338,6 +338,17 @@ class RouteScreen(act: MainActivity) : Screen(act) {
     private var pendingQuery = ""
     private var suggestSeq = 0
     private val suggestTask = Runnable { loadSuggestions(pendingQuery) }
+    // Mode navigasi
+    private lateinit var searchRow: View
+    private lateinit var cardsScroll: View
+    private lateinit var note: View
+    private lateinit var navBox: LinearLayout
+    private lateinit var navMain: android.widget.TextView
+    private lateinit var navSub: android.widget.TextView
+    private var stopWatch: (() -> Unit)? = null
+    private var navRoute: RouteOption? = null
+    private var navRemain = DoubleArray(0) // jarak (m) dari titik i ke ujung rute
+    private var place: GeoPlace? = null
 
     override fun build(): View = act.run {
         dest = field("Tujuan", hint = "Tujuan, misalnya Jl. Keputih Tegal")
@@ -358,20 +369,35 @@ class RouteScreen(act: MainActivity) : Screen(act) {
         suggBox = scroll(sugg).apply { visibility = View.GONE; setBackgroundColor(C.BG) }
         map = TileMapView(this)
         cards = hbox(Gravity.TOP)
+        navMain = text("", T.H1)
+        navSub = text("", T.SMALL, C.MUTED)
+        navBox = card(C.BAND) {
+            addView(text("Navigasi", T.LABEL, C.MUTED))
+            addView(navMain.lp(top = 4))
+            addView(navSub.lp(top = 2))
+            addView(hbox {
+                addView(button("Pulang Aman", Btn.PRIMARY, height = 44) { startTripFromNav() }.lp(0, WRAP, 1f, end = 8))
+                addView(button("Selesai", Btn.OUTLINE, height = 44) { stopNav() }.lp(0, WRAP, 1f))
+            }.lp(top = 12))
+        }.apply { visibility = View.GONE }
         vbox {
             addView(topBar("Cek Rute"))
-            addView(hbox {
+            searchRow = hbox {
                 addView(dest.lp(0, WRAP, 1f, end = 8))
                 addView(icon(Ic.SEARCH, 24f, C.BG).apply {
                     background = android.graphics.drawable.GradientDrawable().apply { shape = android.graphics.drawable.GradientDrawable.OVAL; setColor(C.PRIMARY) }
                     contentDescription = "Cari rute"
                     pressable { hideSuggestions(); search(dest.text.toString().trim()) }
                 }.lp(dp(52), dp(52)))
-            }.lp(start = 24, end = 24, bottom = 12))
+            }.lp(start = 24, end = 24, bottom = 12)
+            addView(searchRow)
+            addView(navBox.lp(start = 16, end = 16, bottom = 12))
             addView(suggBox.lp(MATCH, dp(280)))
             addView(map.lp(MATCH, 0, 1f))
-            addView(hscroll(cards.apply { setPadding(dp(16), dp(16), dp(16), dp(8)) }).lp(MATCH, WRAP))
-            addView(text("Skor berdasarkan laporan warga dan data terbuka, bukan jaminan keamanan.", T.SMALL, C.MUTED).lp(start = 24, end = 24, bottom = 16))
+            cardsScroll = hscroll(cards.apply { setPadding(dp(16), dp(16), dp(16), dp(8)) }).lp(MATCH, WRAP)
+            addView(cardsScroll)
+            note = text("Skor berdasarkan laporan warga dan data terbuka, bukan jaminan keamanan.", T.SMALL, C.MUTED).lp(start = 24, end = 24, bottom = 16)
+            addView(note)
             post { cards.addView(emptyState("Mau lewat mana?", "Lumi membandingkan rute tercepat dengan rute yang paling sedikit titik laporannya.", Mood.CALM).lp(resources.displayMetrics.widthPixels - dp(32), WRAP)) }
         }
     }
@@ -430,6 +456,7 @@ class RouteScreen(act: MainActivity) : Screen(act) {
     }
 
     private fun route(place: GeoPlace) {
+        this.place = place
         act.toast("Mencari rute…")
         act.withLocation {
             AppState.location.current(withAddress = false) { from ->
@@ -461,6 +488,83 @@ class RouteScreen(act: MainActivity) : Screen(act) {
         }
     }
 
+    private fun meters(a: DoubleArray, b: DoubleArray): Double {
+        val out = FloatArray(1)
+        android.location.Location.distanceBetween(a[0], a[1], b[0], b[1], out)
+        return out[0].toDouble()
+    }
+
+    /** Mode navigasi: peta mengikuti posisi, sisa jarak/waktu/jam tiba diperbarui terus. */
+    private fun startNav(r: RouteOption) {
+        if (r.points.size < 2) return
+        if (!AppState.location.hasPermission()) { act.toast("Izin lokasi dibutuhkan untuk navigasi."); return }
+        navRoute = r
+        val remain = DoubleArray(r.points.size)
+        for (i in r.points.size - 2 downTo 0) remain[i] = remain[i + 1] + meters(r.points[i], r.points[i + 1])
+        navRemain = remain
+        hideSuggestions()
+        searchRow.visibility = View.GONE
+        cardsScroll.visibility = View.GONE
+        note.visibility = View.GONE
+        navBox.visibility = View.VISIBLE
+        navMain.text = "Mencari posisimu…"
+        navSub.text = ""
+        map.lines = listOf(TileMapView.Line(r.points, C.PRIMARY, 7f))
+        act.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        stopWatch?.invoke()
+        stopWatch = AppState.location.watch { loc -> onNavFix(loc.latitude, loc.longitude) }
+    }
+
+    private fun onNavFix(lat: Double, lng: Double) {
+        val r = navRoute ?: return
+        val me = doubleArrayOf(lat, lng)
+        map.me = me
+        map.moveTo(lat, lng, maxOf(map.zoom, 16.0))
+        if (meters(me, r.points.last()) < 50) {
+            act.toast("Kamu sudah sampai di tujuan.")
+            stopNav()
+            return
+        }
+        var best = 0
+        var bestD = Double.MAX_VALUE
+        r.points.forEachIndexed { i, p -> val d = meters(me, p); if (d < bestD) { bestD = d; best = i } }
+        val remaining = bestD + navRemain[best]
+        val secs = (r.durationSeconds * (remaining / navRemain[0].coerceAtLeast(1.0))).toLong()
+        val eta = LocalTime.now().plusSeconds(secs).format(java.time.format.DateTimeFormatter.ofPattern("HH:mm"))
+        navMain.text = "${"%.1f".format(remaining / 1000.0)} km · ${(secs / 60).coerceAtLeast(1)} menit"
+        navSub.text = if (bestD > 100) "Tiba ±$eta · Kamu keluar dari rute, kembali ke garis biru." else "Tiba ±$eta"
+    }
+
+    private fun stopNav() {
+        stopWatch?.invoke()
+        stopWatch = null
+        if (navRoute == null) return
+        navRoute = null
+        act.window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        navBox.visibility = View.GONE
+        searchRow.visibility = View.VISIBLE
+        cardsScroll.visibility = View.VISIBLE
+        note.visibility = View.VISIBLE
+        render()
+        map.post { map.fit(routes.flatMap { it.points }) }
+    }
+
+    /** Lanjut ke Pulang Aman dengan tujuan dan perkiraan waktu dari rute ini. */
+    private fun startTripFromNav() {
+        val r = navRoute ?: return
+        val label = place?.label.orEmpty()
+        stopNav()
+        act.push(StartTripScreen(act, presetDest = label, presetEta = (r.durationSeconds + 59) / 60))
+    }
+
+    override fun onHide() { stopNav() }
+
+    override fun onBack(): Boolean {
+        if (navRoute == null) return false
+        stopNav()
+        return true
+    }
+
     private fun render(): Unit = act.run {
         map.lines = routes.sortedBy { it.id == selected }.map { TileMapView.Line(it.points, if (it.id == selected) C.PRIMARY else 0x8856676A.toInt(), if (it.id == selected) 7f else 4f) }
         cards.removeAllViews()
@@ -474,6 +578,7 @@ class RouteScreen(act: MainActivity) : Screen(act) {
                 val eta = LocalTime.now().plusSeconds(r.durationSeconds.toLong()).format(java.time.format.DateTimeFormatter.ofPattern("HH:mm"))
                 addView(text("${(r.durationSeconds / 60.0).toInt()} menit · ${"%.1f".format(r.distanceMeters / 1000.0)} km · tiba ±$eta", T.SMALL, C.MUTED).lp(top = 2))
                 addView(text(r.explanation, T.SMALL).lp(top = 8))
+                if (r.id == selected) addView(button("Mulai", Btn.PRIMARY, Ic.ALT_ROUTE, height = 44) { startNav(r) }.lp(top = 12))
                 contentDescription = "Rute $label"
                 pressable { selected = r.id; render() }
             }.lp(dp(230), WRAP, end = 12).enter(i))
