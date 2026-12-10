@@ -100,10 +100,11 @@ class LocationService(private val ctx: Context) {
     /** Saran cepat saat mengetik (hanya Photon). Dipanggil di thread latar. */
     fun suggest(query: String): List<GeoPlace> = runCatching { searchPhoton(query, 6) }.getOrDefault(emptyList())
 
-    /** Photon (Komoot, data OSM): pencarian gaya autocomplete ke seluruh dunia; lat/lon hanya memprioritaskan yang dekat Surabaya. */
+    /** Photon (Komoot, data OSM): pencarian gaya autocomplete ke seluruh dunia; lat/lon hanya memprioritaskan yang dekat Surabaya.
+     *  lang=en: nama luar negeri tampil dalam huruf latin (nama Indonesia tetap seperti aslinya). */
     private fun searchPhoton(query: String, max: Int): List<GeoPlace> {
         val q = java.net.URLEncoder.encode(query, "UTF-8")
-        val url = "https://photon.komoot.io/api/?q=$q&limit=$max&lat=-7.2756&lon=112.7426"
+        val url = "https://photon.komoot.io/api/?q=$q&limit=$max&lang=en&lat=-7.2756&lon=112.7426"
         val res = Http.request("GET", url, mapOf("User-Agent" to "Lumi/0.1 (Android; ITS student project)"), timeoutMs = 8_000)
         if (res.status != 200) return emptyList()
         val features = org.json.JSONObject(res.body).optJSONArray("features") ?: return emptyList()
