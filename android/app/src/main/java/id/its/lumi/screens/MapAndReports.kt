@@ -437,7 +437,16 @@ class RouteScreen(act: MainActivity) : Screen(act) {
                 val dest = doubleArrayOf(place.lat, place.lng)
                 Async.run({ AppState.api.checkRoute(from.lat, from.lng, dest[0], dest[1]) }) { r ->
                     r.onFailure { act.toast(it.userMessage()) }
-                    r.onSuccess { list ->
+                    r.onSuccess { all ->
+                        // Rute jalan asli tidak mungkin lebih pendek dari garis lurus.
+                        // Kalau lebih pendek, itu rute cadangan backend (tujuan tak terjangkau lewat darat).
+                        val straight = FloatArray(1)
+                        android.location.Location.distanceBetween(from.lat, from.lng, dest[0], dest[1], straight)
+                        val list = all.filter { it.distanceMeters >= straight[0] * 0.9f }
+                        if (list.isEmpty()) {
+                            act.toast("Rute tidak ditemukan. Tujuan terlalu jauh atau tidak terhubung jalan darat.")
+                            return@onSuccess
+                        }
                         routes = list
                         selected = list.firstOrNull { it.label == "teraman" }?.id ?: list.firstOrNull()?.id
                         map.me = doubleArrayOf(from.lat, from.lng)
