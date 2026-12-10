@@ -97,6 +97,9 @@ class LocationService(private val ctx: Context) {
         return merged.ifEmpty { searchGeocoder(query, max) }
     }
 
+    /** Saran cepat saat mengetik (hanya Photon). Dipanggil di thread latar. */
+    fun suggest(query: String): List<GeoPlace> = runCatching { searchPhoton(query, 6) }.getOrDefault(emptyList())
+
     /** Photon (Komoot, data OSM): pencarian gaya autocomplete, mengembalikan jalan, kampung, dan tempat. */
     private fun searchPhoton(query: String, max: Int): List<GeoPlace> {
         val q = java.net.URLEncoder.encode(query, "UTF-8")

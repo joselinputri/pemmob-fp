@@ -332,9 +332,31 @@ class RouteScreen(act: MainActivity) : Screen(act) {
     private lateinit var cards: LinearLayout
     private var routes: List<RouteOption> = emptyList()
     private var selected: String? = null
+    private lateinit var dest: android.widget.EditText
+    private lateinit var sugg: LinearLayout
+    private lateinit var suggBox: View
+    private var muteWatcher = false
+    private var pendingQuery = ""
+    private var suggestSeq = 0
+    private val suggestTask = Runnable { loadSuggestions(pendingQuery) }
 
     override fun build(): View = act.run {
-        val dest = field("Tujuan", hint = "Tujuan, misalnya Jl. Keputih Tegal")
+        dest = field("Tujuan", hint = "Tujuan, misalnya Jl. Keputih Tegal")
+        // Saran alamat muncul sambil mengetik (jeda 0,45 detik setelah berhenti mengetik).
+        dest.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: android.text.Editable?) {
+                if (muteWatcher) return
+                val q = s?.toString()?.trim().orEmpty()
+                Async.main.removeCallbacks(suggestTask)
+                if (q.length < 3) { hideSuggestions(); return }
+                pendingQuery = q
+                Async.main.postDelayed(suggestTask, 450)
+            }
+        })
+        sugg = vbox()
+        suggBox = scroll(sugg).apply { visibility = View.GONE; setBackgroundColor(C.BG) }
         map = TileMapView(this)
         cards = hbox(Gravity.TOP)
         vbox {
@@ -344,14 +366,56 @@ class RouteScreen(act: MainActivity) : Screen(act) {
                 addView(icon(Ic.SEARCH, 24f, C.BG).apply {
                     background = android.graphics.drawable.GradientDrawable().apply { shape = android.graphics.drawable.GradientDrawable.OVAL; setColor(C.PRIMARY) }
                     contentDescription = "Cari rute"
-                    pressable { search(dest.text.toString().trim()) }
+                    pressable { hideSuggestions(); search(dest.text.toString().trim()) }
                 }.lp(dp(52), dp(52)))
             }.lp(start = 24, end = 24, bottom = 12))
+            addView(suggBox.lp(MATCH, dp(280)))
             addView(map.lp(MATCH, 0, 1f))
             addView(hscroll(cards.apply { setPadding(dp(16), dp(16), dp(16), dp(8)) }).lp(MATCH, WRAP))
             addView(text("Skor berdasarkan laporan warga dan data terbuka, bukan jaminan keamanan.", T.SMALL, C.MUTED).lp(start = 24, end = 24, bottom = 16))
             post { cards.addView(emptyState("Mau lewat mana?", "Lumi membandingkan rute tercepat dengan rute yang paling sedikit titik laporannya.", Mood.CALM).lp(resources.displayMetrics.widthPixels - dp(32), WRAP)) }
         }
+    }
+
+    private fun loadSuggestions(q: String) {
+        val seq = ++suggestSeq
+        Async.run({ AppState.location.suggest(q) }) { r ->
+            if (seq != suggestSeq) return@run // sudah ada ketikan yang lebih baru
+            showSuggestions(r.getOrDefault(emptyList()))
+        }
+    }
+
+    private fun showSuggestions(places: List<GeoPlace>) {
+        sugg.removeAllViews()
+        if (places.isEmpty()) { hideSuggestions(); return }
+        places.forEachIndexed { i, p ->
+            if (i > 0) sugg.addView(View(act).apply { setBackgroundColor(C.LINE) }.lp(MATCH, 1, start = 24, end = 24))
+            sugg.addView(act.hbox {
+                addView(act.icon(Ic.PLACE, 20f, C.PRIMARY).lp(WRAP, WRAP, end = 12))
+                addView(act.text(p.label, T.BODY).lp(0, WRAP, 1f))
+                setPadding(act.dp(24), act.dp(14), act.dp(24), act.dp(14))
+                contentDescription = "Pilih ${p.label}"
+                pressable { choose(p) }
+            })
+        }
+        suggBox.visibility = View.VISIBLE
+    }
+
+    private fun hideSuggestions() {
+        Async.main.removeCallbacks(suggestTask)
+        suggestSeq++
+        if (::suggBox.isInitialized) suggBox.visibility = View.GONE
+    }
+
+    private fun choose(place: GeoPlace) {
+        muteWatcher = true
+        dest.setText(place.label)
+        dest.setSelection(dest.text.length)
+        muteWatcher = false
+        hideSuggestions()
+        (act.getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
+            .hideSoftInputFromWindow(dest.windowToken, 0)
+        route(place)
     }
 
     private fun search(q: String) {
@@ -410,7 +474,8 @@ class RouteScreen(act: MainActivity) : Screen(act) {
                     addView(text(label, T.SUB).lp(0, WRAP, 1f))
                     addView(text("${r.safetyScore}/100", T.SUB, C.PRIMARY_STRONG))
                 })
-                addView(text("${(r.durationSeconds / 60.0).toInt()} menit · ${"%.1f".format(r.distanceMeters / 1000.0)} km", T.SMALL, C.MUTED).lp(top = 2))
+                val eta = LocalTime.now().plusSeconds(r.durationSeconds.toLong()).format(java.time.format.DateTimeFormatter.ofPattern("HH:mm"))
+                addView(text("${(r.durationSeconds / 60.0).toInt()} menit · ${"%.1f".format(r.distanceMeters / 1000.0)} km · tiba ±$eta", T.SMALL, C.MUTED).lp(top = 2))
                 addView(text(r.explanation, T.SMALL).lp(top = 8))
                 contentDescription = "Rute $label"
                 pressable { selected = r.id; render() }
