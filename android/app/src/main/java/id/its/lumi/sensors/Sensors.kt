@@ -83,6 +83,19 @@ class LocationService(private val ctx: Context) {
         listOfNotNull(a.thoroughfare, a.subLocality, a.locality).filter { it.isNotBlank() }.joinToString(", ").ifEmpty { null }
     }.getOrNull()
 
+    /** Beberapa kandidat alamat untuk satu kata kunci, supaya pengguna bisa memilih tujuan yang benar. */
+    @Suppress("DEPRECATION")
+    fun searchPlaces(query: String, max: Int = 5): List<GeoPlace> = runCatching {
+        if (!Geocoder.isPresent()) return emptyList()
+        val found = Geocoder(ctx, Locale("id", "ID")).getFromLocationName("$query, Surabaya", max) ?: emptyList()
+        found.map { a ->
+            val line = if (a.maxAddressLineIndex >= 0) a.getAddressLine(0) else null
+            val label = line ?: listOfNotNull(a.featureName, a.thoroughfare, a.subLocality, a.locality)
+                .filter { it.isNotBlank() }.distinct().joinToString(", ")
+            GeoPlace(label.ifBlank { query }, a.latitude, a.longitude)
+        }.distinctBy { "%.4f,%.4f".format(Locale.US, it.lat, it.lng) }
+    }.getOrDefault(emptyList())
+
     @Suppress("DEPRECATION")
     fun geocode(query: String): DoubleArray? = runCatching {
         Geocoder(ctx, Locale("id", "ID")).getFromLocationName("$query, Surabaya", 1)?.firstOrNull()?.let { doubleArrayOf(it.latitude, it.longitude) }
@@ -315,3 +328,6 @@ object Launch {
         ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/${intlPhone(c.phone)}?text=${Uri.encode(body)}")))
     }
 }
+
+/** Satu kandidat alamat hasil pencarian tujuan. */
+data class GeoPlace(val label: String, val lat: Double, val lng: Double)

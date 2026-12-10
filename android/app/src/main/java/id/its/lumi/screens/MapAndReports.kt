@@ -1,5 +1,6 @@
 package id.its.lumi.screens
 
+import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.BitmapFactory
 import android.provider.MediaStore
@@ -40,6 +41,7 @@ import id.its.lumi.core.vbox
 import id.its.lumi.data.Report
 import id.its.lumi.data.RouteOption
 import id.its.lumi.data.categoryLabel
+import id.its.lumi.sensors.GeoPlace
 import id.its.lumi.sensors.LightMeter
 import id.its.lumi.sensors.LocationService
 import id.its.lumi.state.AppState
@@ -354,21 +356,41 @@ class RouteScreen(act: MainActivity) : Screen(act) {
 
     private fun search(q: String) {
         if (q.isEmpty()) return
+        act.toast("Mencari alamat…")
+        Async.run({ AppState.location.searchPlaces(q) }) { r ->
+            val places = r.getOrDefault(emptyList())
+            when {
+                places.isEmpty() -> act.toast("Tujuan tidak ketemu. Coba nama jalan lain.")
+                places.size == 1 -> route(places[0])
+                else -> pickPlace(places)
+            }
+        }
+    }
+
+    /** Lebih dari satu alamat cocok: tampilkan pilihannya dulu, baru hitung rute. */
+    private fun pickPlace(places: List<GeoPlace>) {
+        AlertDialog.Builder(act)
+            .setTitle("Pilih tujuan")
+            .setItems(places.map { it.label }.toTypedArray()) { _, i -> route(places[i]) }
+            .setNegativeButton("Batal", null)
+            .show()
+            .lumiStyle()
+    }
+
+    private fun route(place: GeoPlace) {
         act.toast("Mencari rute…")
         act.withLocation {
             AppState.location.current(withAddress = false) { from ->
                 if (from == null) { act.toast("Izin lokasi dibutuhkan untuk titik awal rute."); return@current }
-                Async.run({
-                    val dest = AppState.location.geocode(q) ?: throw IllegalStateException("Tujuan tidak ketemu. Coba nama jalan lain.")
-                    Pair(dest, AppState.api.checkRoute(from.lat, from.lng, dest[0], dest[1]))
-                }) { r ->
-                    r.onFailure { act.toast(if (it is IllegalStateException) it.message!! else it.userMessage()) }
-                    r.onSuccess { (dest, list) ->
+                val dest = doubleArrayOf(place.lat, place.lng)
+                Async.run({ AppState.api.checkRoute(from.lat, from.lng, dest[0], dest[1]) }) { r ->
+                    r.onFailure { act.toast(it.userMessage()) }
+                    r.onSuccess { list ->
                         routes = list
                         selected = list.firstOrNull { it.label == "teraman" }?.id ?: list.firstOrNull()?.id
                         map.me = doubleArrayOf(from.lat, from.lng)
                         // Penanda tujuan supaya ujung rute jelas.
-                        map.markers = listOf(TileMapView.Marker(dest[0], dest[1], Ic.PLACE, true, "Tujuan") { act.toast("Tujuan: $q") })
+                        map.markers = listOf(TileMapView.Marker(dest[0], dest[1], Ic.PLACE, true, "Tujuan") { act.toast("Tujuan: ${place.label}") })
                         render()
                         map.post { map.fit(list.flatMap { it.points } + listOf(dest)) }
                         AppState.habit("cek_rute")
